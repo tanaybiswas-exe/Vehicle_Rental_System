@@ -672,21 +672,26 @@ static char *normalize_http_body(const char *headers, const char *raw_body, size
 static int get_query_param(const char *query, const char *key, char *out, size_t out_size) {
     out[0] = '\0';
     if (!query || !*query || !key || !*key) return 0;
-    size_t klen = strlen(key);
     const char *p = query;
     while (*p) {
         const char *amp = strchr(p, '&');
         size_t seg_len = amp ? (size_t)(amp - p) : strlen(p);
         const char *eq = memchr(p, '=', seg_len);
         if (eq) {
-            size_t found_klen = (size_t)(eq - p);
-            /* Trim leading control/whitespace chars on key in case of chunk boundaries */
-            const char *kstart = p;
-            while (kstart < eq && (unsigned char)*kstart <= ' ') {
-                kstart++;
-                found_klen--;
-            }
-            if (found_klen == klen && strncmp(kstart, key, klen) == 0) {
+            size_t raw_klen = (size_t)(eq - p);
+            char *raw_k = (char *)malloc(raw_klen + 1);
+            memcpy(raw_k, p, raw_klen);
+            raw_k[raw_klen] = '\0';
+
+            char *dec_k = (char *)malloc(raw_klen + 1);
+            url_decode(raw_k, dec_k, raw_klen + 1);
+            free(raw_k);
+            trim_whitespace(dec_k);
+
+            int matched = (_stricmp(dec_k, key) == 0);
+            free(dec_k);
+
+            if (matched) {
                 const char *val = eq + 1;
                 size_t vlen = (size_t)((p + seg_len) - val);
                 char *tmp = (char *)malloc(vlen + 1);
@@ -792,6 +797,16 @@ static int body_get_str(const char *body, const char *key, char *out, size_t out
     if (get_query_param(scan, key, out, out_size)) {
         trim_whitespace(out);
         return 1;
+    }
+    return 0;
+}
+
+static int body_get_any_str(const char *body, const char * const *keys, size_t key_count, char *out, size_t out_size) {
+    out[0] = '\0';
+    for (size_t i = 0; i < key_count; i++) {
+        if (body_get_str(body, keys[i], out, out_size) && out[0]) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -922,21 +937,20 @@ static void serve_static_file(SOCKET sock, const char *path) {
 
 /* ================= API HANDLERS ================= */
 static void api_register(SOCKET sock, const char *body) {
+    static const char * const NAME_KEYS[]  = { "name", "full_name", "fullName", "username", "user_name", "user" };
+    static const char * const EMAIL_KEYS[] = { "email", "user_email", "email_address", "mail" };
+    static const char * const PHONE_KEYS[] = { "phone", "mobile", "phone_number", "contact" };
+    static const char * const PASS_KEYS[]  = { "password", "pass", "pwd", "user_password", "passWord" };
+    static const char * const SECQ_KEYS[]  = { "sec_q", "secQuestion", "sec_question", "security_question" };
+    static const char * const SECA_KEYS[]  = { "sec_a", "secAnswer", "sec_answer", "security_answer" };
+
     char name[100], email[100], phone[30], pass[100], sec_q[200], sec_a[100];
-    body_get_str(body, "name", name, sizeof(name));
-    if (!name[0]) body_get_str(body, "fullName", name, sizeof(name));
-
-    body_get_str(body, "email", email, sizeof(email));
-    body_get_str(body, "phone", phone, sizeof(phone));
-
-    body_get_str(body, "password", pass, sizeof(pass));
-    if (!pass[0]) body_get_str(body, "pass", pass, sizeof(pass));
-
-    body_get_str(body, "sec_q", sec_q, sizeof(sec_q));
-    if (!sec_q[0]) body_get_str(body, "secQuestion", sec_q, sizeof(sec_q));
-
-    body_get_str(body, "sec_a", sec_a, sizeof(sec_a));
-    if (!sec_a[0]) body_get_str(body, "secAnswer", sec_a, sizeof(sec_a));
+    body_get_any_str(body, NAME_KEYS,  sizeof(NAME_KEYS)  / sizeof(NAME_KEYS[0]),  name,  sizeof(name));
+    body_get_any_str(body, EMAIL_KEYS, sizeof(EMAIL_KEYS) / sizeof(EMAIL_KEYS[0]), email, sizeof(email));
+    body_get_any_str(body, PHONE_KEYS, sizeof(PHONE_KEYS) / sizeof(PHONE_KEYS[0]), phone, sizeof(phone));
+    body_get_any_str(body, PASS_KEYS,  sizeof(PASS_KEYS)  / sizeof(PASS_KEYS[0]),  pass,  sizeof(pass));
+    body_get_any_str(body, SECQ_KEYS,  sizeof(SECQ_KEYS)  / sizeof(SECQ_KEYS[0]),  sec_q, sizeof(sec_q));
+    body_get_any_str(body, SECA_KEYS,  sizeof(SECA_KEYS)  / sizeof(SECA_KEYS[0]),  sec_a, sizeof(sec_a));
 
     log_msg("[REGISTER] name='%s' email='%s' pass_len=%zu body_len=%zu\n", name, email, strlen(pass), strlen(body));
 
@@ -975,10 +989,12 @@ static void api_register(SOCKET sock, const char *body) {
 }
 
 static void api_login(SOCKET sock, const char *body) {
+    static const char * const EMAIL_KEYS[] = { "email", "user_email", "username", "email_address", "mail" };
+    static const char * const PASS_KEYS[]  = { "password", "pass", "pwd", "user_password", "passWord" };
+
     char email[100], pass[100];
-    body_get_str(body, "email", email, sizeof(email));
-    body_get_str(body, "password", pass, sizeof(pass));
-    if (!pass[0]) body_get_str(body, "pass", pass, sizeof(pass));
+    body_get_any_str(body, EMAIL_KEYS, sizeof(EMAIL_KEYS) / sizeof(EMAIL_KEYS[0]), email, sizeof(email));
+    body_get_any_str(body, PASS_KEYS,  sizeof(PASS_KEYS)  / sizeof(PASS_KEYS[0]),  pass,  sizeof(pass));
 
     if (strcmp(email, ADMIN_EMAIL) == 0 && strcmp(pass, ADMIN_PASS) == 0) {
         log_activity("ADMIN_LOGIN", email);
@@ -1066,12 +1082,14 @@ static void api_login(SOCKET sock, const char *body) {
 }
 
 static void api_reset_password(SOCKET sock, const char *body) {
+    static const char * const EMAIL_KEYS[]    = { "email", "user_email", "email_address", "mail" };
+    static const char * const SECA_KEYS[]     = { "sec_a", "secAnswer", "sec_answer", "security_answer" };
+    static const char * const NEW_PASS_KEYS[] = { "new_password", "newPassword", "password", "pass", "pwd" };
+
     char email[100], sec_a[100], new_pass[100];
-    body_get_str(body, "email", email, sizeof(email));
-    body_get_str(body, "sec_a", sec_a, sizeof(sec_a));
-    if (!sec_a[0]) body_get_str(body, "secAnswer", sec_a, sizeof(sec_a));
-    body_get_str(body, "new_password", new_pass, sizeof(new_pass));
-    if (!new_pass[0]) body_get_str(body, "newPassword", new_pass, sizeof(new_pass));
+    body_get_any_str(body, EMAIL_KEYS,    sizeof(EMAIL_KEYS)    / sizeof(EMAIL_KEYS[0]),    email,    sizeof(email));
+    body_get_any_str(body, SECA_KEYS,     sizeof(SECA_KEYS)     / sizeof(SECA_KEYS[0]),     sec_a,    sizeof(sec_a));
+    body_get_any_str(body, NEW_PASS_KEYS, sizeof(NEW_PASS_KEYS) / sizeof(NEW_PASS_KEYS[0]), new_pass, sizeof(new_pass));
 
     char *ee = sql_escape_alloc(email);
     char q[256];
@@ -1104,11 +1122,16 @@ static void api_reset_password(SOCKET sock, const char *body) {
 }
 
 static void api_update_profile(SOCKET sock, const char *body) {
+    static const char * const EMAIL_KEYS[] = { "email", "user_email", "email_address", "mail" };
+    static const char * const NAME_KEYS[]  = { "name", "full_name", "fullName", "username", "user_name" };
+    static const char * const PHONE_KEYS[] = { "phone", "mobile", "phone_number", "contact" };
+    static const char * const PASS_KEYS[]  = { "password", "new_password", "pass", "pwd" };
+
     char email[100], name[100], phone[30], new_pass[100];
-    body_get_str(body, "email", email, sizeof(email));
-    body_get_str(body, "name", name, sizeof(name));
-    body_get_str(body, "phone", phone, sizeof(phone));
-    body_get_str(body, "password", new_pass, sizeof(new_pass));
+    body_get_any_str(body, EMAIL_KEYS, sizeof(EMAIL_KEYS) / sizeof(EMAIL_KEYS[0]), email,    sizeof(email));
+    body_get_any_str(body, NAME_KEYS,  sizeof(NAME_KEYS)  / sizeof(NAME_KEYS[0]),  name,     sizeof(name));
+    body_get_any_str(body, PHONE_KEYS, sizeof(PHONE_KEYS) / sizeof(PHONE_KEYS[0]), phone,    sizeof(phone));
+    body_get_any_str(body, PASS_KEYS,  sizeof(PASS_KEYS)  / sizeof(PASS_KEYS[0]),  new_pass, sizeof(new_pass));
 
     char *ee = sql_escape_alloc(email);
     char *en = sql_escape_alloc(name);
