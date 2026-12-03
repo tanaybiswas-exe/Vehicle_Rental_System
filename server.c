@@ -573,7 +573,7 @@ static void log_activity(const char *action, const char *details) {
     free(ea); free(ed);
 }
 
-/* ================= HELPERS & IMPROVED JSON PARSER ================= */
+/* ================= HELPERS & FORM/JSON PARSER ================= */
 static void hash_secret(const char *input, char *out, size_t out_size) {
     unsigned long long hash = 1469598103934665603ULL;
     const char *salt = "ChakaGo#2026$Salt";
@@ -628,25 +628,77 @@ static void url_decode(const char *src, char *dst, size_t max_len) {
     dst[i] = '\0';
 }
 
+/* De-chunks HTTP body if Transfer-Encoding: chunked is present */
+static char *normalize_http_body(const char *headers, const char *raw_body, size_t raw_len) {
+    int is_chunked = 0;
+    if (headers) {
+        const char *p = headers;
+        while (*p) {
+            if (_strnicmp(p, "Transfer-Encoding:", 18) == 0) {
+                if (strstr(p, "chunked") || strstr(p, "CHUNKED")) is_chunked = 1;
+                break;
+            }
+            const char *eol = strstr(p, "\r\n");
+            if (!eol) break;
+            p = eol + 2;
+        }
+    }
+
+    if (!is_chunked) {
+        char *copy = (char *)malloc(raw_len + 1);
+        if (raw_len > 0) memcpy(copy, raw_body, raw_len);
+        copy[raw_len] = '\0';
+        return copy;
+    }
+
+    StrBuf out;
+    sb_init(&out, raw_len + 1);
+    const char *p = raw_body;
+    const char *end = raw_body + raw_len;
+    while (p < end) {
+        unsigned long chunk_sz = strtoul(p, (char **)&p, 16);
+        while (p < end && *p != '\n') p++;
+        if (p < end && *p == '\n') p++;
+        if (chunk_sz == 0) break;
+        size_t avail = (size_t)(end - p);
+        size_t take = ((size_t)chunk_sz < avail) ? (size_t)chunk_sz : avail;
+        sb_append_n(&out, p, take);
+        p += take;
+        while (p < end && (*p == '\r' || *p == '\n')) p++;
+    }
+    return out.data;
+}
+
 static int get_query_param(const char *query, const char *key, char *out, size_t out_size) {
     out[0] = '\0';
-    if (!query || !*query) return 0;
+    if (!query || !*query || !key || !*key) return 0;
     size_t klen = strlen(key);
     const char *p = query;
     while (*p) {
-        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
-            const char *val = p + klen + 1;
-            const char *end = strchr(val, '&');
-            size_t vlen = end ? (size_t)(end - val) : strlen(val);
-            char *tmp = (char *)malloc(vlen + 1);
-            memcpy(tmp, val, vlen); tmp[vlen] = '\0';
-            url_decode(tmp, out, out_size);
-            free(tmp);
-            return 1;
+        const char *amp = strchr(p, '&');
+        size_t seg_len = amp ? (size_t)(amp - p) : strlen(p);
+        const char *eq = memchr(p, '=', seg_len);
+        if (eq) {
+            size_t found_klen = (size_t)(eq - p);
+            /* Trim leading control/whitespace chars on key in case of chunk boundaries */
+            const char *kstart = p;
+            while (kstart < eq && (unsigned char)*kstart <= ' ') {
+                kstart++;
+                found_klen--;
+            }
+            if (found_klen == klen && strncmp(kstart, key, klen) == 0) {
+                const char *val = eq + 1;
+                size_t vlen = (size_t)((p + seg_len) - val);
+                char *tmp = (char *)malloc(vlen + 1);
+                memcpy(tmp, val, vlen);
+                tmp[vlen] = '\0';
+                url_decode(tmp, out, out_size);
+                free(tmp);
+                return 1;
+            }
         }
-        const char *next = strchr(p, '&');
-        if (!next) break;
-        p = next + 1;
+        if (!amp) break;
+        p = amp + 1;
     }
     return 0;
 }
@@ -692,7 +744,6 @@ static int json_get_str(const char *json, const char *key, char *out, size_t out
     const char *p = find_json_key(json, key);
     if (!p) return 0;
     if (*p != '\"') {
-        /* Fallback if number/bool sent as string */
         if (strncmp(p, "null", 4) == 0) return 0;
         size_t i = 0;
         while (*p && *p != ',' && *p != '}' && i + 1 < out_size) {
@@ -726,7 +777,28 @@ static int json_get_str(const char *json, const char *key, char *out, size_t out
     return 1;
 }
 
+/* Reads a field from either JSON body or application/x-www-form-urlencoded body */
+static int body_get_str(const char *body, const char *key, char *out, size_t out_size) {
+    out[0] = '\0';
+    if (!body || !*body || !key || !*key) return 0;
+
+    const char *scan = body;
+    while (*scan && isspace((unsigned char)*scan)) scan++;
+
+    if (*scan == '{') {
+        return json_get_str(scan, key, out, out_size);
+    }
+
+    if (get_query_param(scan, key, out, out_size)) {
+        trim_whitespace(out);
+        return 1;
+    }
+    return 0;
+}
+
 static double json_get_double(const char *json, const char *key, double def_val) {
+    char tmp[64];
+    if (body_get_str(json, key, tmp, sizeof(tmp)) && tmp[0]) return atof(tmp);
     const char *p = find_json_key(json, key);
     if (!p) return def_val;
     if (*p == '\"') p++;
@@ -734,6 +806,8 @@ static double json_get_double(const char *json, const char *key, double def_val)
 }
 
 static int json_get_int(const char *json, const char *key, int def_val) {
+    char tmp[64];
+    if (body_get_str(json, key, tmp, sizeof(tmp)) && tmp[0]) return atoi(tmp);
     const char *p = find_json_key(json, key);
     if (!p) return def_val;
     if (*p == '\"') p++;
@@ -849,20 +923,20 @@ static void serve_static_file(SOCKET sock, const char *path) {
 /* ================= API HANDLERS ================= */
 static void api_register(SOCKET sock, const char *body) {
     char name[100], email[100], phone[30], pass[100], sec_q[200], sec_a[100];
-    json_get_str(body, "name", name, sizeof(name));
-    if (!name[0]) json_get_str(body, "fullName", name, sizeof(name));
+    body_get_str(body, "name", name, sizeof(name));
+    if (!name[0]) body_get_str(body, "fullName", name, sizeof(name));
 
-    json_get_str(body, "email", email, sizeof(email));
-    json_get_str(body, "phone", phone, sizeof(phone));
+    body_get_str(body, "email", email, sizeof(email));
+    body_get_str(body, "phone", phone, sizeof(phone));
 
-    json_get_str(body, "password", pass, sizeof(pass));
-    if (!pass[0]) json_get_str(body, "pass", pass, sizeof(pass));
+    body_get_str(body, "password", pass, sizeof(pass));
+    if (!pass[0]) body_get_str(body, "pass", pass, sizeof(pass));
 
-    json_get_str(body, "sec_q", sec_q, sizeof(sec_q));
-    if (!sec_q[0]) json_get_str(body, "secQuestion", sec_q, sizeof(sec_q));
+    body_get_str(body, "sec_q", sec_q, sizeof(sec_q));
+    if (!sec_q[0]) body_get_str(body, "secQuestion", sec_q, sizeof(sec_q));
 
-    json_get_str(body, "sec_a", sec_a, sizeof(sec_a));
-    if (!sec_a[0]) json_get_str(body, "secAnswer", sec_a, sizeof(sec_a));
+    body_get_str(body, "sec_a", sec_a, sizeof(sec_a));
+    if (!sec_a[0]) body_get_str(body, "secAnswer", sec_a, sizeof(sec_a));
 
     log_msg("[REGISTER] name='%s' email='%s' pass_len=%zu body_len=%zu\n", name, email, strlen(pass), strlen(body));
 
@@ -902,9 +976,9 @@ static void api_register(SOCKET sock, const char *body) {
 
 static void api_login(SOCKET sock, const char *body) {
     char email[100], pass[100];
-    json_get_str(body, "email", email, sizeof(email));
-    json_get_str(body, "password", pass, sizeof(pass));
-    if (!pass[0]) json_get_str(body, "pass", pass, sizeof(pass));
+    body_get_str(body, "email", email, sizeof(email));
+    body_get_str(body, "password", pass, sizeof(pass));
+    if (!pass[0]) body_get_str(body, "pass", pass, sizeof(pass));
 
     if (strcmp(email, ADMIN_EMAIL) == 0 && strcmp(pass, ADMIN_PASS) == 0) {
         log_activity("ADMIN_LOGIN", email);
@@ -993,11 +1067,11 @@ static void api_login(SOCKET sock, const char *body) {
 
 static void api_reset_password(SOCKET sock, const char *body) {
     char email[100], sec_a[100], new_pass[100];
-    json_get_str(body, "email", email, sizeof(email));
-    json_get_str(body, "sec_a", sec_a, sizeof(sec_a));
-    if (!sec_a[0]) json_get_str(body, "secAnswer", sec_a, sizeof(sec_a));
-    json_get_str(body, "new_password", new_pass, sizeof(new_pass));
-    if (!new_pass[0]) json_get_str(body, "newPassword", new_pass, sizeof(new_pass));
+    body_get_str(body, "email", email, sizeof(email));
+    body_get_str(body, "sec_a", sec_a, sizeof(sec_a));
+    if (!sec_a[0]) body_get_str(body, "secAnswer", sec_a, sizeof(sec_a));
+    body_get_str(body, "new_password", new_pass, sizeof(new_pass));
+    if (!new_pass[0]) body_get_str(body, "newPassword", new_pass, sizeof(new_pass));
 
     char *ee = sql_escape_alloc(email);
     char q[256];
@@ -1031,10 +1105,10 @@ static void api_reset_password(SOCKET sock, const char *body) {
 
 static void api_update_profile(SOCKET sock, const char *body) {
     char email[100], name[100], phone[30], new_pass[100];
-    json_get_str(body, "email", email, sizeof(email));
-    json_get_str(body, "name", name, sizeof(name));
-    json_get_str(body, "phone", phone, sizeof(phone));
-    json_get_str(body, "password", new_pass, sizeof(new_pass));
+    body_get_str(body, "email", email, sizeof(email));
+    body_get_str(body, "name", name, sizeof(name));
+    body_get_str(body, "phone", phone, sizeof(phone));
+    body_get_str(body, "password", new_pass, sizeof(new_pass));
 
     char *ee = sql_escape_alloc(email);
     char *en = sql_escape_alloc(name);
@@ -1114,13 +1188,13 @@ static void api_get_vehicles(SOCKET sock) {
 
 static void api_save_vehicle(SOCKET sock, const char *body, int is_update) {
     char id[20], name[100], type[50], status[30], seats[20], trans[20], fuel[20];
-    json_get_str(body, "id", id, sizeof(id));
-    json_get_str(body, "name", name, sizeof(name));
-    json_get_str(body, "type", type, sizeof(type));
-    json_get_str(body, "status", status, sizeof(status));
-    json_get_str(body, "seats", seats, sizeof(seats));
-    json_get_str(body, "transmission", trans, sizeof(trans));
-    json_get_str(body, "fuel", fuel, sizeof(fuel));
+    body_get_str(body, "id", id, sizeof(id));
+    body_get_str(body, "name", name, sizeof(name));
+    body_get_str(body, "type", type, sizeof(type));
+    body_get_str(body, "status", status, sizeof(status));
+    body_get_str(body, "seats", seats, sizeof(seats));
+    body_get_str(body, "transmission", trans, sizeof(trans));
+    body_get_str(body, "fuel", fuel, sizeof(fuel));
     double price = json_get_double(body, "price", 0.0);
 
     if (!id[0] || !name[0]) {
@@ -1182,8 +1256,8 @@ static void api_save_vehicle(SOCKET sock, const char *body, int is_update) {
 
 static void api_vehicle_status(SOCKET sock, const char *body) {
     char id[20], status[30];
-    json_get_str(body, "id", id, sizeof(id));
-    json_get_str(body, "status", status, sizeof(status));
+    body_get_str(body, "id", id, sizeof(id));
+    body_get_str(body, "status", status, sizeof(status));
     char *eid = sql_escape_alloc(id);
     char *es = sql_escape_alloc(status);
     char q[256];
@@ -1196,7 +1270,7 @@ static void api_vehicle_status(SOCKET sock, const char *body) {
 
 static void api_vehicle_delete(SOCKET sock, const char *body) {
     char id[20];
-    json_get_str(body, "id", id, sizeof(id));
+    body_get_str(body, "id", id, sizeof(id));
     char *eid = sql_escape_alloc(id);
     char q[256];
     snprintf(q, sizeof(q), "DELETE FROM vehicle_images WHERE vehicle_id='%s'", eid);
@@ -1210,15 +1284,15 @@ static void api_vehicle_delete(SOCKET sock, const char *body) {
 
 static void api_book_rental(SOCKET sock, const char *body) {
     char email[100], vid[20], sdate[30], edate[30], pay[30], driver[30], pickup[60], promo[30];
-    json_get_str(body, "user_email", email, sizeof(email));
-    if (!email[0]) json_get_str(body, "email", email, sizeof(email));
-    json_get_str(body, "vehicle_id", vid, sizeof(vid));
-    json_get_str(body, "start_date", sdate, sizeof(sdate));
-    json_get_str(body, "end_date", edate, sizeof(edate));
-    json_get_str(body, "payment_method", pay, sizeof(pay));
-    json_get_str(body, "driver_mode", driver, sizeof(driver));
-    json_get_str(body, "pickup_loc", pickup, sizeof(pickup));
-    json_get_str(body, "promo_code", promo, sizeof(promo));
+    body_get_str(body, "user_email", email, sizeof(email));
+    if (!email[0]) body_get_str(body, "email", email, sizeof(email));
+    body_get_str(body, "vehicle_id", vid, sizeof(vid));
+    body_get_str(body, "start_date", sdate, sizeof(sdate));
+    body_get_str(body, "end_date", edate, sizeof(edate));
+    body_get_str(body, "payment_method", pay, sizeof(pay));
+    body_get_str(body, "driver_mode", driver, sizeof(driver));
+    body_get_str(body, "pickup_loc", pickup, sizeof(pickup));
+    body_get_str(body, "promo_code", promo, sizeof(promo));
 
     if (!driver[0]) strcpy(driver, "Self-Drive");
     if (!pickup[0]) strcpy(pickup, "Ashulia");
@@ -1361,8 +1435,8 @@ static void api_get_rentals(SOCKET sock, const char *query_str) {
 
 static void api_extend_rental(SOCKET sock, const char *body) {
     char rid[30], new_end[30];
-    json_get_str(body, "rental_id", rid, sizeof(rid));
-    json_get_str(body, "new_end_date", new_end, sizeof(new_end));
+    body_get_str(body, "rental_id", rid, sizeof(rid));
+    body_get_str(body, "new_end_date", new_end, sizeof(new_end));
 
     char *erid = sql_escape_alloc(rid);
     char q[512];
@@ -1406,8 +1480,8 @@ static void api_extend_rental(SOCKET sock, const char *body) {
 
 static void api_finish_rental(SOCKET sock, const char *body, const char *new_status) {
     char rid[30], note[128];
-    json_get_str(body, "rental_id", rid, sizeof(rid));
-    json_get_str(body, "note", note, sizeof(note));
+    body_get_str(body, "rental_id", rid, sizeof(rid));
+    body_get_str(body, "note", note, sizeof(note));
 
     char *erid = sql_escape_alloc(rid);
     char q[256];
@@ -1468,10 +1542,10 @@ static void api_get_reviews(SOCKET sock, const char *query_str) {
 
 static void api_post_review(SOCKET sock, const char *body) {
     char rid[30], vid[20], email[100], comment[512];
-    json_get_str(body, "rental_id", rid, sizeof(rid));
-    json_get_str(body, "vehicle_id", vid, sizeof(vid));
-    json_get_str(body, "user_email", email, sizeof(email));
-    json_get_str(body, "comment", comment, sizeof(comment));
+    body_get_str(body, "rental_id", rid, sizeof(rid));
+    body_get_str(body, "vehicle_id", vid, sizeof(vid));
+    body_get_str(body, "user_email", email, sizeof(email));
+    body_get_str(body, "comment", comment, sizeof(comment));
     int rating = json_get_int(body, "rating", 5);
     if (rating < 1) rating = 1;
     if (rating > 5) rating = 5;
@@ -1654,7 +1728,8 @@ static void handle_client(SOCKET client) {
         strncpy(path, full_path, sizeof(path) - 1);
     }
 
-    const char *body = header_end ? (req + header_end) : "";
+    size_t raw_body_len = (header_end && total > header_end) ? (total - header_end) : 0;
+    char *body = normalize_http_body(req, header_end ? (req + header_end) : "", raw_body_len);
 
     if (strncmp(path, "/api/", 5) == 0) {
         log_msg("[API] %s %s (body=%zu bytes)\n", method, path, strlen(body));
@@ -1683,6 +1758,7 @@ static void handle_client(SOCKET client) {
         serve_static_file(client, path);
     }
 
+    free(body);
     free(req);
 }
 
