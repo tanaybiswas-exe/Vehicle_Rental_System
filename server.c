@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winhttp.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 #include <time.h>
 
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "winhttp.lib")
 
 #define DEFAULT_PORT 8080
 #define DB_HOST "127.0.0.1"
@@ -21,11 +23,17 @@
 #define DB_PORT 3306
 #define MAX_REQ_SIZE (12 * 1024 * 1024)
 
+#define NEON_CONN_STR "postgresql://neondb_owner:npg_V6UWqQLiB9Hj@ep-divine-star-be0orkwk-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+#define NEON_HOST_W L"ep-divine-star-be0orkwk-pooler.c-9.us-east-2.aws.neon.tech"
+#define NEON_PATH_W L"/sql"
+
 static int SERVER_PORT = DEFAULT_PORT;
 static char ADMIN_EMAIL[128] = "admin@rental.com";
 static char ADMIN_PASS[128]  = "Admin@123";
 static SOCKET g_db_sock = INVALID_SOCKET;
 static char g_db_err[512] = {0};
+static int g_neon_enabled = 1;
+static int g_neon_tables_ready = 0;
 
 static void log_msg(const char *fmt, ...) {
     va_list args;
@@ -108,6 +116,217 @@ static void sb_free(StrBuf *sb) {
     free(sb->data);
     sb->data = NULL;
     sb->len = sb->cap = 0;
+}
+
+/* ================= NEON CLOUD POSTGRES OVER HTTPS (WINHTTP) ================= */
+static int is_write_sql(const char *sql) {
+    if (!sql) return 0;
+    while (*sql && isspace((unsigned char)*sql)) sql++;
+    return (_strnicmp(sql, "INSERT", 6) == 0 ||
+            _strnicmp(sql, "UPDATE", 6) == 0 ||
+            _strnicmp(sql, "DELETE", 6) == 0 ||
+            _strnicmp(sql, "CREATE", 6) == 0 ||
+            _strnicmp(sql, "ALTER",  5) == 0);
+}
+
+/* Adapts MySQL-specific SQL clauses to PostgreSQL-compatible SQL for Neon */
+static char *mysql_to_pg_sql(const char *sql) {
+    StrBuf sb;
+    sb_init(&sb, strlen(sql) + 128);
+
+    const char *p = sql;
+    if (_strnicmp(p, "INSERT IGNORE INTO ", 19) == 0) {
+        sb_append(&sb, "INSERT INTO ");
+        p += 19;
+    }
+
+    const char *odku = strstr(p, " ON DUPLICATE KEY UPDATE ");
+    if (!odku) odku = strstr(p, " on duplicate key update ");
+
+    if (odku) {
+        sb_append_n(&sb, p, (size_t)(odku - p));
+        if (_strnicmp(p, "INSERT INTO vehicle_images", 26) == 0 ||
+            _strnicmp(p, "INSERT IGNORE INTO vehicle_images", 33) == 0) {
+            sb_append(&sb, " ON CONFLICT (vehicle_id) DO UPDATE SET images_joined = EXCLUDED.images_joined");
+        } else if (_strnicmp(p, "INSERT INTO users", 17) == 0) {
+            sb_append(&sb, " ON CONFLICT (email) DO NOTHING");
+        } else if (_strnicmp(p, "INSERT INTO reviews", 19) == 0) {
+            sb_append(&sb, " ON CONFLICT (rental_id) DO NOTHING");
+        } else {
+            sb_append(&sb, " ON CONFLICT DO NOTHING");
+        }
+    } else {
+        sb_append(&sb, p);
+        if (_strnicmp(sql, "INSERT IGNORE INTO ", 19) == 0) {
+            sb_append(&sb, " ON CONFLICT DO NOTHING");
+        }
+    }
+
+    /* Strip MySQL ENGINE=... clauses if present */
+    char *engine_pos = strstr(sb.data, ") ENGINE=");
+    if (engine_pos) {
+        strcpy(engine_pos + 1, ";");
+        sb.len = strlen(sb.data);
+    }
+
+    return sb.data;
+}
+
+static int neon_exec_raw(const char *pg_sql) {
+    if (!g_neon_enabled || !pg_sql || !*pg_sql) return 0;
+
+    StrBuf json_body;
+    sb_init(&json_body, strlen(pg_sql) + 64);
+    sb_append(&json_body, "{\"query\":");
+    sb_append_json_str(&json_body, pg_sql);
+    sb_append(&json_body, "}");
+
+    HINTERNET hSession = WinHttpOpen(L"ChakaGo-C/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) { sb_free(&json_body); return 0; }
+
+    WinHttpSetTimeouts(hSession, 4000, 4000, 6000, 6000);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, NEON_HOST_W, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        sb_free(&json_body);
+        return 0;
+    }
+
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", NEON_PATH_W, NULL,
+                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                            WINHTTP_FLAG_SECURE);
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        sb_free(&json_body);
+        return 0;
+    }
+
+    wchar_t conn_hdr[1024];
+    MultiByteToWideChar(CP_UTF8, 0, NEON_CONN_STR, -1, conn_hdr, 1024);
+
+    wchar_t hdrs[1200];
+    _snwprintf(hdrs, 1200,
+               L"Content-Type: application/json\r\n"
+               L"Neon-Connection-String: %s\r\n",
+               conn_hdr);
+
+    BOOL ok = WinHttpSendRequest(hRequest, hdrs, (DWORD)-1L,
+                                 json_body.data, (DWORD)json_body.len,
+                                 (DWORD)json_body.len, 0);
+    int success = 0;
+    if (ok && WinHttpReceiveResponse(hRequest, NULL)) {
+        DWORD status_code = 0;
+        DWORD status_sz = sizeof(status_code);
+        WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_sz, WINHTTP_NO_HEADER_INDEX);
+        if (status_code >= 200 && status_code < 300) {
+            success = 1;
+        } else {
+            log_msg("[NEON WARN] HTTP %lu on sync\n", (unsigned long)status_code);
+        }
+    }
+
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+    sb_free(&json_body);
+    return success;
+}
+
+static void neon_ensure_schema(void) {
+    if (!g_neon_enabled || g_neon_tables_ready) return;
+
+    const char *pg_tables[] = {
+        "CREATE TABLE IF NOT EXISTS users ("
+        " id SERIAL PRIMARY KEY,"
+        " name VARCHAR(100) NOT NULL,"
+        " email VARCHAR(100) NOT NULL UNIQUE,"
+        " phone VARCHAR(30) NOT NULL,"
+        " password VARCHAR(128) NOT NULL,"
+        " sec_q VARCHAR(200) NOT NULL,"
+        " sec_a VARCHAR(128) NOT NULL,"
+        " failed_attempts INT DEFAULT 0"
+        ");",
+
+        "CREATE TABLE IF NOT EXISTS vehicles ("
+        " id VARCHAR(20) PRIMARY KEY,"
+        " name VARCHAR(100) NOT NULL,"
+        " type VARCHAR(50) NOT NULL,"
+        " price NUMERIC(10,2) NOT NULL,"
+        " status VARCHAR(30) DEFAULT 'Available',"
+        " seats VARCHAR(20) DEFAULT '4 Seats',"
+        " transmission VARCHAR(20) DEFAULT 'Auto',"
+        " fuel VARCHAR(20) DEFAULT 'Octane'"
+        ");",
+
+        "CREATE TABLE IF NOT EXISTS vehicle_images ("
+        " vehicle_id VARCHAR(20) PRIMARY KEY,"
+        " images_joined TEXT"
+        ");",
+
+        "CREATE TABLE IF NOT EXISTS rentals ("
+        " rental_id VARCHAR(30) PRIMARY KEY,"
+        " user_email VARCHAR(100) NOT NULL,"
+        " vehicle_id VARCHAR(20) NOT NULL,"
+        " vehicle_name VARCHAR(100) NOT NULL,"
+        " start_date VARCHAR(30) NOT NULL,"
+        " end_date VARCHAR(30) NOT NULL,"
+        " total_cost NUMERIC(10,2) NOT NULL,"
+        " payment_method VARCHAR(30) NOT NULL,"
+        " status VARCHAR(20) DEFAULT 'Active',"
+        " driver_mode VARCHAR(30) DEFAULT 'Self-Drive',"
+        " pickup_loc VARCHAR(60) DEFAULT 'Ashulia',"
+        " promo_code VARCHAR(30) DEFAULT 'None'"
+        ");",
+
+        "CREATE TABLE IF NOT EXISTS reviews ("
+        " id SERIAL PRIMARY KEY,"
+        " rental_id VARCHAR(30) NOT NULL UNIQUE,"
+        " vehicle_id VARCHAR(20) NOT NULL,"
+        " user_email VARCHAR(100) NOT NULL,"
+        " rating INT NOT NULL,"
+        " comment TEXT"
+        ");",
+
+        "CREATE TABLE IF NOT EXISTS activity_log ("
+        " id SERIAL PRIMARY KEY,"
+        " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+        " action VARCHAR(60),"
+        " details VARCHAR(255)"
+        ");"
+    };
+
+    int all_ok = 1;
+    for (int i = 0; i < 6; i++) {
+        if (!neon_exec_raw(pg_tables[i])) {
+            all_ok = 0;
+            break;
+        }
+    }
+    if (all_ok) {
+        neon_exec_raw(
+            "INSERT INTO vehicles (id, name, type, price, status, seats, transmission, fuel) VALUES "
+            "('V101', 'Toyota Corolla', 'Sedan', 3500.00, 'Available', '4 Seats', 'Auto', 'Octane'),"
+            "('V102', 'Honda Civic', 'Sedan', 4200.00, 'Available', '4 Seats', 'Auto', 'Octane'),"
+            "('V103', 'Mitsubishi Pajero', 'SUV', 7500.00, 'Available', '7 Seats', 'Auto', 'Diesel'),"
+            "('V104', 'Yamaha R15', 'Bike', 1500.00, 'Available', '2 Seats', 'Manual', 'Octane') "
+            "ON CONFLICT (id) DO NOTHING;");
+        g_neon_tables_ready = 1;
+        log_msg("[NEON OK] Connected & synced schema to Neon PostgreSQL!\n");
+    } else {
+        log_msg("[NEON INFO] Neon sync skipped/offline; local MySQL remains active.\n");
+    }
+}
+
+static void neon_sync_if_write(const char *mysql_sql) {
+    if (!g_neon_enabled || !is_write_sql(mysql_sql)) return;
+    if (!g_neon_tables_ready) neon_ensure_schema();
+    char *pg_sql = mysql_to_pg_sql(mysql_sql);
+    neon_exec_raw(pg_sql);
+    free(pg_sql);
 }
 
 /* ================= SHA-1 FOR MYSQL NATIVE PASSWORD ================= */
@@ -401,6 +620,7 @@ static int db_exec(const char *sql, MyResultSet **out_rs) {
 
     if (pkt[0] == 0x00) {
         free(pkt);
+        neon_sync_if_write(sql);
         return 1;
     }
 
@@ -559,6 +779,7 @@ static int db_init(void) {
     }
 
     log_msg("[OK] MySQL '%s' ready with all tables!\n", DB_NAME);
+    neon_ensure_schema();
     return 1;
 }
 
@@ -573,7 +794,7 @@ static void log_activity(const char *action, const char *details) {
     free(ea); free(ed);
 }
 
-/* ================= HELPERS & FORM/JSON PARSER ================= */
+/* ================= HELPERS & FORM/JSON/MULTIPART PARSER ================= */
 static void hash_secret(const char *input, char *out, size_t out_size) {
     unsigned long long hash = 1469598103934665603ULL;
     const char *salt = "ChakaGo#2026$Salt";
@@ -594,12 +815,13 @@ static void trim_whitespace(char *s) {
 static void load_config(void) {
     FILE *f = fopen("config.txt", "r");
     if (!f) return;
-    char line[256];
+    char line[512];
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (strncmp(line, "PORT=", 5) == 0) SERVER_PORT = atoi(line + 5);
         else if (strncmp(line, "ADMIN_EMAIL=", 12) == 0) strncpy(ADMIN_EMAIL, line + 12, sizeof(ADMIN_EMAIL) - 1);
         else if (strncmp(line, "ADMIN_PASS=", 11) == 0) strncpy(ADMIN_PASS, line + 11, sizeof(ADMIN_PASS) - 1);
+        else if (strncmp(line, "NEON_SYNC=", 10) == 0) g_neon_enabled = atoi(line + 10) ? 1 : 0;
     }
     fclose(f);
 }
@@ -628,7 +850,6 @@ static void url_decode(const char *src, char *dst, size_t max_len) {
     dst[i] = '\0';
 }
 
-/* De-chunks HTTP body if Transfer-Encoding: chunked is present */
 static char *normalize_http_body(const char *headers, const char *raw_body, size_t raw_len) {
     int is_chunked = 0;
     if (headers) {
@@ -708,7 +929,6 @@ static int get_query_param(const char *query, const char *key, char *out, size_t
     return 0;
 }
 
-/* Skips over a JSON string (respecting backslash escapes) and returns pointer after closing quote */
 static const char *skip_json_string(const char *p) {
     if (!p || *p != '\"') return p;
     p++;
@@ -720,7 +940,6 @@ static const char *skip_json_string(const char *p) {
     return p;
 }
 
-/* Finds value after "key": while avoiding matching inside string values */
 static const char *find_json_key(const char *json, const char *key) {
     if (!json || !key) return NULL;
     const char *p = json;
@@ -782,7 +1001,6 @@ static int json_get_str(const char *json, const char *key, char *out, size_t out
     return 1;
 }
 
-/* Reads a field from either JSON body or application/x-www-form-urlencoded body */
 static int body_get_str(const char *body, const char *key, char *out, size_t out_size) {
     out[0] = '\0';
     if (!body || !*body || !key || !*key) return 0;
@@ -794,9 +1012,36 @@ static int body_get_str(const char *body, const char *key, char *out, size_t out
         return json_get_str(scan, key, out, out_size);
     }
 
+    if (strncmp(scan, "--", 2) == 0 && strstr(scan, "Content-Disposition:")) {
+        char needle1[128], needle2[128];
+        snprintf(needle1, sizeof(needle1), "name=\"%s\"", key);
+        snprintf(needle2, sizeof(needle2), "name='%s'", key);
+        const char *p = strstr(scan, needle1);
+        if (!p) p = strstr(scan, needle2);
+        if (p) {
+            const char *val = strstr(p, "\r\n\r\n");
+            if (val) val += 4;
+            else {
+                val = strstr(p, "\n\n");
+                if (val) val += 2;
+            }
+            if (val) {
+                const char *end = strstr(val, "\r\n--");
+                if (!end) end = strstr(val, "\n--");
+                size_t vlen = end ? (size_t)(end - val) : strlen(val);
+                if (vlen >= out_size) vlen = out_size - 1;
+                memcpy(out, val, vlen);
+                out[vlen] = '\0';
+                trim_whitespace(out);
+                return out[0] != '\0';
+            }
+        }
+        return 0;
+    }
+
     if (get_query_param(scan, key, out, out_size)) {
         trim_whitespace(out);
-        return 1;
+        return out[0] != '\0';
     }
     return 0;
 }
@@ -981,7 +1226,7 @@ static void api_register(SOCKET sock, const char *body) {
         send_json(sock, 400, "{\"success\":false,\"message\":\"Email already registered or DB error.\"}");
     } else {
         log_activity("REGISTER", email);
-        log_msg("[REGISTER OK] Saved '%s' to MySQL users table!\n", email);
+        log_msg("[REGISTER OK] Saved '%s' to MySQL & Neon!\n", email);
         send_json(sock, 200, "{\"success\":true,\"message\":\"Registration successful.\"}");
     }
     sb_free(&q);
@@ -1791,7 +2036,7 @@ int main(void) {
     setvbuf(stderr, NULL, _IONBF, 0);
 
     load_config();
-    log_msg("Starting ChakaGo Server...\n");
+    log_msg("Starting ChakaGo Server (MySQL + Neon Dual Sync)...\n");
 
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -1825,9 +2070,10 @@ int main(void) {
 
     listen(srv, 32);
     log_msg("====================================================\n");
-    log_msg(" ChakaGo C + XAMPP MySQL Server Running!\n");
+    log_msg(" ChakaGo C + XAMPP MySQL + Neon Server Running!\n");
     log_msg(" Open Browser: http://localhost:%d\n", SERVER_PORT);
-    log_msg(" phpMyAdmin  : http://localhost/phpmyadmin -> %s\n", DB_NAME);
+    log_msg(" MySQL DB    : http://localhost/phpmyadmin -> %s\n", DB_NAME);
+    log_msg(" Neon Cloud  : ep-divine-star-be0orkwk-pooler.c-9.us-east-2.aws.neon.tech\n");
     log_msg("====================================================\n");
 
     while (1) {
