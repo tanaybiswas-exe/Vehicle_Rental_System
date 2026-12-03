@@ -94,6 +94,12 @@ const DEFAULT_PHOTOS = {
     ]
 };
 
+const SECURITY_QUESTION_SUGGESTIONS = [
+    'What was your first school?',
+    'What is your favorite city?',
+    "What is your pet's name?"
+];
+
 const DRIVER_DAILY_RATE = 800;
 const PICKUP_LOCATIONS = ['Ashulia', 'Dhanmondi', 'Uttara', 'Gulshan', 'Airport'];
 
@@ -123,12 +129,40 @@ function t(key) {
     return (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
 }
 
+function isOk(res) {
+    return Boolean(res && (res.success === true || res.status === 'success'));
+}
+
 function toast(msg, type = 'ok') {
     const el = document.getElementById('toast');
     el.textContent = msg;
     el.className = `toast show ${type === 'error' ? 'error' : ''}`;
     clearTimeout(toast._t);
     toast._t = setTimeout(() => el.classList.remove('show'), 3600);
+}
+
+function togglePasswordVisibility(inputId, btn) {
+    const inp = document.getElementById(inputId);
+    if (!inp) return;
+    if (inp.type === 'password') {
+        inp.type = 'text';
+        if (btn) btn.textContent = 'Hide';
+    } else {
+        inp.type = 'password';
+        if (btn) btn.textContent = 'Show';
+    }
+}
+
+function passwordFieldHtml(id, labelText, placeholder = '', required = true, extraAttrs = '') {
+    return `
+        <div class="field">
+            <label>${labelText}</label>
+            <div class="pass-field-wrap">
+                <input type="password" id="${id}" placeholder="${placeholder}" ${required ? 'required' : ''} ${extraAttrs}>
+                <button type="button" class="pass-eye-btn" onclick="togglePasswordVisibility('${id}', this)">Show</button>
+            </div>
+        </div>
+    `;
 }
 
 function toggleTheme() {
@@ -148,7 +182,7 @@ function toggleLang() {
 
 function toForm(obj) {
     return Object.entries(obj)
-        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v ?? '')}`)
         .join('&');
 }
 
@@ -157,6 +191,15 @@ async function postForm(url, data) {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: toForm(data)
+    });
+    return res.json();
+}
+
+async function postJson(url, data) {
+    const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
     });
     return res.json();
 }
@@ -262,7 +305,7 @@ function renderAuth() {
             <div class="brand-mark">ChakaGo <span class="brand-badge">C-ENGINE</span></div>
             <div>
                 <h1>Reserve vehicles with zero bloat.</h1>
-                <p>Native C Winsock server paired with file-backed persistence, multi-photo galleries, driver & promo pricing, ratings, receipts, and live audit logs.</p>
+                <p>Native C Winsock server paired with MySQL persistence, multi-photo galleries, driver & promo pricing, ratings, receipts, and live audit logs.</p>
                 <div class="spec-list">
                     <span class="spec-item">Multi-Photo Fleet</span>
                     <span class="spec-item">Self-Drive & With Driver</span>
@@ -270,7 +313,7 @@ function renderAuth() {
                     <span class="spec-item">Audit Log & CSV</span>
                 </div>
             </div>
-            <div class="mono" style="font-size:0.78rem; color:var(--muted);">localhost:8080 • File Storage Active</div>
+            <div class="mono" style="font-size:0.78rem; color:var(--muted);">localhost:8080 • MySQL Active</div>
         </section>
         <section class="auth-form-col">
             <div class="auth-box">
@@ -302,10 +345,7 @@ function renderLoginForm() {
                 <label>${t('email')}</label>
                 <input type="email" id="lEmail" required placeholder="you@example.com">
             </div>
-            <div class="field">
-                <label>${t('password')}</label>
-                <input type="password" id="lPass" required placeholder="Enter password">
-            </div>
+            ${passwordFieldHtml('lPass', t('password'), 'Enter password', true)}
             <button class="btn btn-brand" type="submit">${t('continueBtn')}</button>
         </form>
         ${state.lockoutQuestion ? `
@@ -315,8 +355,8 @@ function renderLoginForm() {
                 <form onsubmit="submitReset(event)">
                     <div class="field"><label>${t('secA')}</label><input type="text" id="rAns" required></div>
                     <div class="row-2">
-                        <div class="field"><label>New Password</label><input type="password" id="rPass1" required></div>
-                        <div class="field"><label>Confirm</label><input type="password" id="rPass2" required></div>
+                        ${passwordFieldHtml('rPass1', 'New Password', '', true)}
+                        ${passwordFieldHtml('rPass2', 'Confirm', '', true)}
                     </div>
                     <button class="btn btn-brand" style="background:var(--bad); color:#fff;" type="submit">Unlock & Reset</button>
                 </form>
@@ -335,9 +375,14 @@ function renderRegisterForm() {
                 <div class="field"><label>${t('phone')}</label><input type="text" id="rPhone" required></div>
             </div>
             <div class="field"><label>${t('email')}</label><input type="email" id="rEmail" required></div>
-            <div class="field"><label>${t('password')}</label><input type="password" id="rPass" required></div>
+            ${passwordFieldHtml('rPass', t('password'), '', true)}
             <div class="row-2">
-                <div class="field"><label>${t('secQ')}</label><input type="text" id="rSecQ" required placeholder="First school?"></div>
+                <div class="field">
+                    <label>${t('secQ')}</label>
+                    <select id="rSecQ" required>
+                        ${SECURITY_QUESTION_SUGGESTIONS.map(q => `<option value="${q}">${q}</option>`).join('')}
+                    </select>
+                </div>
                 <div class="field"><label>${t('secA')}</label><input type="text" id="rSecA" required></div>
             </div>
             <button class="btn btn-brand" type="submit">${t('createAccount')}</button>
@@ -350,32 +395,26 @@ async function submitLogin(e) {
     const email = document.getElementById('lEmail').value.trim();
     const password = document.getElementById('lPass').value;
 
-    if (email.toLowerCase() === 'admin@rental.com') {
-        const res = await postForm('/api/admin-login', { email, password });
-        if (res.status === 'success') {
+    const res = await postForm('/api/login', { email, password });
+    if (isOk(res)) {
+        if (res.role === 'admin') {
             state.isAdmin = true;
+            state.user = null;
             state.adminTab = 'analytics';
             toast('Admin console unlocked');
-            renderApp();
         } else {
-            toast(res.message || 'Invalid admin credentials', 'error');
+            state.user = res.user;
+            state.isAdmin = false;
+            state.userTab = 'fleet';
+            toast(`Signed in as ${state.user.name}`);
         }
-        return;
-    }
-
-    const res = await postForm('/api/login', { email, password });
-    if (res.status === 'success') {
-        state.user = res.user;
-        state.isAdmin = false;
-        state.userTab = 'fleet';
-        toast(`Signed in as ${state.user.name}`);
         renderApp();
-    } else if (res.status === 'locked') {
-        state.lockoutQuestion = res.sec_q;
-        toast(res.message, 'error');
+    } else if (res.locked) {
+        state.lockoutQuestion = res.sec_q || 'What is your favorite city?';
+        toast(res.message || 'Account locked', 'error');
         renderAuth();
     } else {
-        toast(res.message, 'error');
+        toast(res.message || 'Invalid credentials', 'error');
     }
 }
 
@@ -389,8 +428,8 @@ async function submitRegister(e) {
         sec_q: document.getElementById('rSecQ').value.trim(),
         sec_a: document.getElementById('rSecA').value.trim()
     });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    toast(res.message || (isOk(res) ? 'Registered' : 'Registration failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         state.authTab = 'login';
         renderAuth();
     }
@@ -398,14 +437,19 @@ async function submitRegister(e) {
 
 async function submitReset(e) {
     e.preventDefault();
+    const p1 = document.getElementById('rPass1').value;
+    const p2 = document.getElementById('rPass2').value;
+    if (p1 !== p2) {
+        toast('Passwords do not match', 'error');
+        return;
+    }
     const res = await postForm('/api/reset-password', {
         email: document.getElementById('lEmail').value.trim(),
         sec_a: document.getElementById('rAns').value.trim(),
-        new_pass: document.getElementById('rPass1').value,
-        confirm_pass: document.getElementById('rPass2').value
+        new_password: p1
     });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    toast(res.message || 'Password reset', isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         state.lockoutQuestion = '';
         renderAuth();
     }
@@ -475,15 +519,20 @@ function switchSection(key) {
     }
 }
 
+async function fetchVehiclesList() {
+    const vRes = await fetch('/api/vehicles');
+    const vData = await vRes.json();
+    return Array.isArray(vData) ? vData : (vData.vehicles || []);
+}
+
 // --- USER WORKSPACE ---
 async function loadUserSection() {
     const root = document.getElementById('workspaceRoot');
-    const vRes = await fetch('/api/vehicles');
-    const vData = await vRes.json();
-    state.vehicles = vData.vehicles || [];
+    state.vehicles = await fetchVehiclesList();
 
-    const bRes = await postForm('/api/rentals/user', { email: state.user.email });
-    state.userRentals = bRes.rentals || [];
+    const bRes = await fetch(`/api/rentals?email=${encodeURIComponent(state.user.email)}`);
+    const bData = await bRes.json();
+    state.userRentals = Array.isArray(bData) ? bData : (bData.rentals || []);
     const rentals = state.userRentals;
     const availCount = state.vehicles.filter(v => v.status === 'Available').length;
     const activeCount = rentals.filter(r => r.status === 'Active').length;
@@ -543,9 +592,8 @@ async function loadUserSection() {
                     </div>
                     <div class="row-2">
                         <div class="field"><label>${t('email')}</label><input type="email" value="${state.user.email}" disabled></div>
-                        <div class="field"><label>New Password (optional)</label><input type="password" id="pNewPass" placeholder="Leave empty to keep"></div>
+                        ${passwordFieldHtml('pNewPass', 'New Password (optional)', 'Leave empty to keep', false)}
                     </div>
-                    <div class="field"><label>Current Password (required)</label><input type="password" id="pCurPass" required></div>
                     <button class="btn btn-brand" style="width:auto;" type="submit">Update Profile</button>
                 </form>
             </div>
@@ -589,12 +637,18 @@ function goSlide(vehicleId, idx, e) {
     renderFleetCards();
 }
 
-function openPhotoGallery(vehicleId) {
+async function openPhotoGallery(vehicleId) {
     const v = state.vehicles.find(item => item.id === vehicleId);
     if (!v) return;
     const photos = getVehiclePhotos(v);
     const activeIdx = Math.min(state.cardSlide[vehicleId] || 0, photos.length - 1);
-    const reviews = Array.isArray(v.reviews) ? v.reviews : [];
+    let reviews = [];
+    try {
+        const rRes = await fetch(`/api/reviews?vehicle_id=${encodeURIComponent(vehicleId)}`);
+        const rData = await rRes.json();
+        reviews = Array.isArray(rData) ? rData : [];
+    } catch {}
+
     const overlay = document.getElementById('modalOverlay');
     overlay.classList.remove('hidden');
 
@@ -619,7 +673,7 @@ function openPhotoGallery(vehicleId) {
             </div>
             <div style="margin-bottom:14px;">
                 <div style="font-size:0.84rem; font-weight:800; margin-bottom:8px;">Customer Reviews (${reviews.length})</div>
-                ${reviews.length ? reviews.slice().reverse().map(rv => `
+                ${reviews.length ? reviews.map(rv => `
                     <div class="review-item">
                         <div class="review-head">
                             <strong>${rv.user_email}</strong>
@@ -807,12 +861,7 @@ function recalcFare() {
     const driverMode = document.getElementById('bDriver').value;
     state.booking.driverMode = driverMode;
 
-    let days = 0;
-    let subtotal = 0;
-    let driverFee = 0;
-    let discount = 0;
-    let total = 0;
-
+    let days = 0, subtotal = 0, driverFee = 0, discount = 0, total = 0;
     if (!isNaN(s) && !isNaN(e) && e >= s) {
         days = Math.floor((e - s) / 86400000) + 1;
         subtotal = days * state.booking.rate;
@@ -850,7 +899,7 @@ async function submitBooking(e) {
     const driverMode = document.getElementById('bDriver').value;
 
     const payload = {
-        email: state.user.email,
+        user_email: state.user.email,
         vehicle_id: state.booking.id,
         vehicle_name: state.booking.name,
         start_date: document.getElementById('bStart').value,
@@ -861,9 +910,9 @@ async function submitBooking(e) {
         pickup_loc: pickupLoc,
         promo_code: state.booking.appliedPromo
     };
-    const res = await postForm('/api/rentals/book', payload);
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    const res = await postForm('/api/book', payload);
+    toast(res.message || (isOk(res) ? 'Booking confirmed!' : 'Booking failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         await loadUserSection();
         openReceiptModal({
             rental_id: res.rental_id || 'CONFIRMED',
@@ -872,7 +921,7 @@ async function submitBooking(e) {
             vehicle_name: payload.vehicle_name,
             start_date: payload.start_date,
             end_date: payload.end_date,
-            total_cost: payload.total_cost,
+            total_cost: res.total_cost ?? payload.total_cost,
             payment_method: payload.payment_method,
             driver_mode: payload.driver_mode,
             pickup_loc: payload.pickup_loc,
@@ -947,15 +996,15 @@ function openReviewModal(rentalId, vehicleId, vehicleName) {
 
 async function submitReview(e, rentalId, vehicleId) {
     e.preventDefault();
-    const res = await postForm('/api/reviews/add', {
+    const res = await postForm('/api/reviews', {
         rental_id: rentalId,
         vehicle_id: vehicleId,
-        email: state.user.email,
-        rating: document.getElementById('revRating').value,
+        user_email: state.user.email,
+        rating: Number(document.getElementById('revRating').value),
         comment: document.getElementById('revComment').value.trim()
     });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    toast(res.message || (isOk(res) ? 'Review submitted' : 'Failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         closeModal();
         loadUserSection();
     }
@@ -1000,18 +1049,17 @@ function calcExtra(currentEnd, rate) {
 async function submitExtend(e, rentalId, currentEnd, rate) {
     e.preventDefault();
     const newEnd = document.getElementById('extEnd').value;
-    const { days, cost } = calcExtra(currentEnd, rate);
+    const { days } = calcExtra(currentEnd, rate);
     if (days <= 0) {
         toast('Select a date after current end date', 'error');
         return;
     }
     const res = await postForm('/api/rentals/extend', {
         rental_id: rentalId,
-        new_end_date: newEnd,
-        extra_cost: cost
+        new_end_date: newEnd
     });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    toast(res.message || (isOk(res) ? 'Trip extended' : 'Extension failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         closeModal();
         loadUserSection();
     }
@@ -1039,8 +1087,8 @@ async function submitReturn(e, rentalId, vehicleId) {
     e.preventDefault();
     const note = document.getElementById('retNote').value.trim();
     const res = await postForm('/api/rentals/return', { rental_id: rentalId, vehicle_id: vehicleId, note });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    toast(res.message || (isOk(res) ? 'Vehicle returned' : 'Return failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         closeModal();
         loadUserSection();
     }
@@ -1048,22 +1096,22 @@ async function submitReturn(e, rentalId, vehicleId) {
 
 async function cancelRental(rental_id, vehicle_id) {
     const res = await postForm('/api/rentals/cancel', { rental_id, vehicle_id });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') loadUserSection();
+    toast(res.message || (isOk(res) ? 'Rental cancelled' : 'Cancel failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) loadUserSection();
 }
 
 async function submitProfile(e) {
     e.preventDefault();
-    const res = await postForm('/api/update-profile', {
+    const res = await postForm('/api/profile', {
         email: state.user.email,
         name: document.getElementById('pName').value.trim(),
         phone: document.getElementById('pPhone').value.trim(),
-        new_pass: document.getElementById('pNewPass').value,
-        current_pass: document.getElementById('pCurPass').value
+        new_password: document.getElementById('pNewPass').value
     });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success' && res.user) {
-        state.user = res.user;
+    toast(res.message || (isOk(res) ? 'Profile updated' : 'Update failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
+        state.user.name = document.getElementById('pName').value.trim();
+        state.user.phone = document.getElementById('pPhone').value.trim();
         renderApp();
     }
 }
@@ -1071,15 +1119,15 @@ async function submitProfile(e) {
 // --- ADMIN WORKSPACE ---
 async function loadAdminSection() {
     const root = document.getElementById('workspaceRoot');
-    const aRes = await fetch('/api/admin/analytics');
+    const aRes = await fetch('/api/analytics');
     const aData = await aRes.json();
-    const gw = aData.gateway || {};
+    const gw = aData.gateways || {};
 
     const kpiHtml = `
         <div class="metrics-strip">
-            <div class="metric-box"><span>${t('totalRevenue')}</span><strong class="mono" style="color:var(--ok);">${Number(aData.revenue || 0).toLocaleString()} BDT</strong></div>
+            <div class="metric-box"><span>${t('totalRevenue')}</span><strong class="mono" style="color:var(--ok);">${Number(aData.total_revenue || 0).toLocaleString()} BDT</strong></div>
             <div class="metric-box"><span>${t('activeRentals')}</span><strong class="mono">${aData.active_rentals || 0}</strong></div>
-            <div class="metric-box"><span>${t('totalFleet')}</span><strong class="mono" style="color:var(--brand);">${aData.total_vehicles || 0}</strong></div>
+            <div class="metric-box"><span>${t('totalFleet')}</span><strong class="mono" style="color:var(--brand);">${aData.total_fleet || 0}</strong></div>
         </div>
     `;
 
@@ -1095,15 +1143,13 @@ async function loadAdminSection() {
                     <div class="gateway-card"><span>Nagad</span><strong class="mono">${Number(gw.Nagad || 0).toLocaleString()} BDT</strong></div>
                     <div class="gateway-card"><span>Credit Card</span><strong class="mono">${Number(gw['Credit Card'] || 0).toLocaleString()} BDT</strong></div>
                     <div class="gateway-card"><span>Cash on Delivery</span><strong class="mono">${Number(gw['Cash on Delivery'] || 0).toLocaleString()} BDT</strong></div>
-                    <div class="gateway-card"><span>With Driver Trips</span><strong class="mono">${Number(aData.with_driver_trips || 0)}</strong></div>
-                    <div class="gateway-card"><span>Promo Trips</span><strong class="mono">${Number(aData.promo_applied_trips || 0)}</strong></div>
+                    <div class="gateway-card"><span>With Driver Trips</span><strong class="mono">${Number(aData.driver_trips || 0)}</strong></div>
+                    <div class="gateway-card"><span>Promo Trips</span><strong class="mono">${Number(aData.promo_trips || 0)}</strong></div>
                 </div>
             </div>
         `;
     } else if (state.adminTab === 'vehicles') {
-        const vRes = await fetch('/api/vehicles');
-        const vData = await vRes.json();
-        state.vehicles = vData.vehicles || [];
+        state.vehicles = await fetchVehiclesList();
         root.innerHTML = kpiHtml + `
             <div class="panel">
                 <div class="panel-head"><h2>${t('vehicles')}</h2></div>
@@ -1140,9 +1186,9 @@ async function loadAdminSection() {
             </div>
         `;
     } else if (state.adminTab === 'bookings') {
-        const rRes = await fetch('/api/admin/rentals');
+        const rRes = await fetch('/api/rentals');
         const rData = await rRes.json();
-        state.allRentals = rData.rentals || [];
+        state.allRentals = Array.isArray(rData) ? rData : (rData.rentals || []);
         root.innerHTML = kpiHtml + `
             <div class="panel">
                 <div class="panel-head"><h2>${t('allBookings')}</h2></div>
@@ -1175,7 +1221,7 @@ async function loadAdminSection() {
     } else if (state.adminTab === 'users') {
         const uRes = await fetch('/api/users');
         const uData = await uRes.json();
-        const users = uData.users || [];
+        const users = Array.isArray(uData) ? uData : (uData.users || []);
         root.innerHTML = kpiHtml + `
             <div class="panel">
                 <div class="panel-head"><h2>${t('customers')}</h2></div>
@@ -1246,14 +1292,14 @@ async function loadAdminSection() {
         `;
         renderDraftPhotoStrip('addPhotoStrip');
     } else if (state.adminTab === 'logs') {
-        const lRes = await fetch('/api/admin/logs');
+        const lRes = await fetch('/api/logs');
         const lData = await lRes.json();
-        const logs = lData.logs || [];
+        const logs = Array.isArray(lData) ? lData : (lData.logs || []);
         root.innerHTML = kpiHtml + `
             <div class="panel">
                 <div class="panel-head"><h2>${t('auditLog')}</h2></div>
                 <div class="log-box mono">
-                    ${logs.length ? logs.map(line => `<div>${line}</div>`).join('') : '<div>No log entries yet.</div>'}
+                    ${logs.length ? logs.map(item => `<div>${typeof item === 'string' ? item : `[${item.timestamp}] ${item.action}: ${item.details}`}</div>`).join('') : '<div>No log entries yet.</div>'}
                 </div>
             </div>
         `;
@@ -1326,19 +1372,19 @@ function openEditVehicleModal(id) {
 
 async function submitEditVehicle(e, id) {
     e.preventDefault();
-    const res = await postForm('/api/vehicles/update', {
+    const res = await postJson('/api/vehicles/update', {
         id,
         name: document.getElementById('eName').value.trim(),
         type: document.getElementById('eType').value.trim(),
-        price: document.getElementById('ePrice').value,
+        price: Number(document.getElementById('ePrice').value),
         status: document.getElementById('eStatus').value,
         seats: document.getElementById('eSeats').value.trim(),
         transmission: document.getElementById('eTrans').value,
         fuel: document.getElementById('eFuel').value,
-        images: state.draftPhotos.join('^^^')
+        images: state.draftPhotos
     });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    toast(res.message || (isOk(res) ? 'Vehicle updated' : 'Update failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         state.draftPhotos = [];
         closeModal();
         loadAdminSection();
@@ -1347,37 +1393,37 @@ async function submitEditVehicle(e, id) {
 
 async function adminForceAction(url, rental_id, vehicle_id) {
     const res = await postForm(url, { rental_id, vehicle_id, note: 'Admin action' });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') loadAdminSection();
+    toast(res.message || (isOk(res) ? 'Action completed' : 'Action failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) loadAdminSection();
 }
 
 async function quickStatus(id, status) {
-    const res = await postForm('/api/vehicles/update', { id, status });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') loadAdminSection();
+    const res = await postForm('/api/vehicles/status', { id, status });
+    toast(res.message || (isOk(res) ? 'Status updated' : 'Update failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) loadAdminSection();
 }
 
 async function removeVehicle(id) {
     const res = await postForm('/api/vehicles/delete', { id });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') loadAdminSection();
+    toast(res.message || (isOk(res) ? 'Vehicle deleted' : 'Delete failed'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) loadAdminSection();
 }
 
 async function submitAddVehicle(e) {
     e.preventDefault();
-    const res = await postForm('/api/vehicles/add', {
+    const res = await postJson('/api/vehicles', {
         id: document.getElementById('vId').value.trim(),
         type: document.getElementById('vType').value.trim(),
         name: document.getElementById('vName').value.trim(),
-        price: document.getElementById('vPrice').value,
+        price: Number(document.getElementById('vPrice').value),
         status: document.getElementById('vStatus').value,
         seats: document.getElementById('vSeats').value.trim(),
         transmission: document.getElementById('vTrans').value,
         fuel: document.getElementById('vFuel').value,
-        images: state.draftPhotos.join('^^^')
+        images: state.draftPhotos
     });
-    toast(res.message, res.status === 'success' ? 'ok' : 'error');
-    if (res.status === 'success') {
+    toast(res.message || (isOk(res) ? 'Vehicle added' : 'Failed to add vehicle'), isOk(res) ? 'ok' : 'error');
+    if (isOk(res)) {
         state.draftPhotos = [];
         state.adminTab = 'vehicles';
         loadAdminSection();
