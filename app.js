@@ -125,6 +125,15 @@ const state = {
 
 document.body.setAttribute('data-theme', state.theme);
 
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+        const overlay = document.getElementById('modalOverlay');
+        if (overlay && !overlay.classList.contains('hidden')) {
+            closeModal();
+        }
+    }
+});
+
 function t(key) {
     return (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
 }
@@ -771,8 +780,8 @@ function openCheckout(id, name, rate) {
             <p style="color:var(--muted); font-size:0.84rem; margin-bottom:1.15rem;">Rate: <strong class="mono">${Number(rate).toFixed(0)} BDT</strong> / day</p>
             <form onsubmit="submitBooking(event)">
                 <div class="row-2">
-                    <div class="field"><label>Start Date</label><input type="date" id="bStart" required onchange="recalcFare()"></div>
-                    <div class="field"><label>End Date</label><input type="date" id="bEnd" required onchange="recalcFare()"></div>
+                    <div class="field"><label>Start Date</label><input type="date" id="bStart" required onchange="syncBookingDatesAndCalc()"></div>
+                    <div class="field"><label>End Date</label><input type="date" id="bEnd" required onchange="syncBookingDatesAndCalc()"></div>
                 </div>
                 <div class="row-2">
                     <div class="field">
@@ -794,6 +803,10 @@ function openCheckout(id, name, rate) {
                     <div style="display:flex; gap:8px;">
                         <input type="text" id="bPromo" placeholder="Enter promo code" oninput="state.booking.promoInput = this.value">
                         <button type="button" class="btn btn-ghost" style="white-space:nowrap;" onclick="applyPromoCode()">Apply</button>
+                    </div>
+                    <div style="display:flex; gap:6px; margin-top:6px; flex-wrap:wrap;">
+                        <button type="button" class="cat-pill" style="padding:4px 10px; font-size:0.73rem;" onclick="quickApplyPromo('CHAKA10')">Use CHAKA10 (-10%)</button>
+                        <button type="button" class="cat-pill" style="padding:4px 10px; font-size:0.73rem;" onclick="quickApplyPromo('FIRST500')">Use FIRST500 (-500 BDT)</button>
                     </div>
                     <small id="promoMsg" style="display:block; margin-top:4px; color:var(--muted); font-size:0.76rem;"></small>
                 </div>
@@ -830,6 +843,26 @@ function pickMethod(m, btn) {
     state.booking.method = m;
     document.querySelectorAll('.pay-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
+}
+
+function syncBookingDatesAndCalc() {
+    const startEl = document.getElementById('bStart');
+    const endEl = document.getElementById('bEnd');
+    if (startEl && endEl && startEl.value) {
+        endEl.min = startEl.value;
+        if (endEl.value && endEl.value < startEl.value) {
+            endEl.value = startEl.value;
+        }
+    }
+    recalcFare();
+}
+
+function quickApplyPromo(code) {
+    const inp = document.getElementById('bPromo');
+    if (!inp) return;
+    inp.value = code;
+    if (state.booking) state.booking.promoInput = code;
+    applyPromoCode();
 }
 
 function applyPromoCode() {
