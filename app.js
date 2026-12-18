@@ -102,6 +102,8 @@ const SECURITY_QUESTION_SUGGESTIONS = [
 
 const DRIVER_DAILY_RATE = 800;
 const PICKUP_LOCATIONS = ['Ashulia', 'Dhanmondi', 'Uttara', 'Gulshan', 'Airport'];
+const MAX_TOTAL_PHOTO_BYTES = 260 * 1024;
+const SESSION_KEY = 'chakago_session_v1';
 
 const state = {
     theme: localStorage.getItem('dc_theme') || 'light',
@@ -119,8 +121,12 @@ const state = {
     category: 'All',
     search: '',
     sort: 'default',
+    adminBookingQuery: '',
+    adminBookingStatus: 'All',
+    adminLogQuery: '',
     lockoutQuestion: '',
-    booking: null
+    booking: null,
+    confirmCallback: null
 };
 
 document.body.setAttribute('data-theme', state.theme);
@@ -133,6 +139,39 @@ document.addEventListener('keydown', (e) => {
         }
     }
 });
+
+function saveSession() {
+    try {
+        if (state.isAdmin) {
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify({ isAdmin: true, adminTab: state.adminTab }));
+        } else if (state.user) {
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify({ isAdmin: false, user: state.user, userTab: state.userTab }));
+        } else {
+            sessionStorage.removeItem(SESSION_KEY);
+        }
+    } catch {}
+}
+
+function restoreSession() {
+    try {
+        const raw = sessionStorage.getItem(SESSION_KEY);
+        if (!raw) return false;
+        const s = JSON.parse(raw);
+        if (s.isAdmin) {
+            state.isAdmin = true;
+            state.user = null;
+            state.adminTab = s.adminTab || 'analytics';
+            return true;
+        }
+        if (s.user && s.user.email) {
+            state.user = s.user;
+            state.isAdmin = false;
+            state.userTab = s.userTab || 'fleet';
+            return true;
+        }
+    } catch {}
+    return false;
+}
 
 function t(key) {
     return (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
@@ -221,6 +260,11 @@ function getVehiclePhotos(v) {
     return DEFAULT_PHOTOS[typeKey] || DEFAULT_PHOTOS.Sedan;
 }
 
+function fallbackPhotoFor(type) {
+    const key = Object.keys(DEFAULT_PHOTOS).find(k => k.toLowerCase() === (type || '').toLowerCase());
+    return (DEFAULT_PHOTOS[key] || DEFAULT_PHOTOS.Sedan)[0];
+}
+
 function statusTag(status) {
     if (status === 'Available' || status === 'Returned') return `<span class="tag tag-ok">${status}</span>`;
     if (status === 'Under Maintenance') return `<span class="tag tag-warn">${status}</span>`;
@@ -234,7 +278,15 @@ function topUtilityButtons() {
     `;
 }
 
-function compressImageFile(file, maxW = 720, quality = 0.72) {
+function estimatePhotosBytes(arr) {
+    return arr.reduce((sum, item) => {
+        if (typeof item !== 'string') return sum;
+        if (item.startsWith('data:')) return sum + Math.round(item.length * 0.75);
+        return sum + 64;
+    }, 0);
+}
+
+function compressImageFile(file, maxW = 640, quality = 0.65) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => {
@@ -263,6 +315,10 @@ async function handlePhotoFiles(inputEl, stripId) {
         if (!file.type.startsWith('image/')) continue;
         try {
             const dataUrl = await compressImageFile(file);
+            if (estimatePhotosBytes([...state.draftPhotos, dataUrl]) > MAX_TOTAL_PHOTO_BYTES) {
+                toast('Photo payload limit reached; use URLs for extra photos', 'error');
+                break;
+            }
             state.draftPhotos.push(dataUrl);
         } catch {
             toast('Could not process one image', 'error');
@@ -289,17 +345,49 @@ function removeDraftPhoto(idx, stripId) {
     renderDraftPhotoStrip(stripId);
 }
 
+function setCoverPhoto(idx, stripId) {
+    if (idx <= 0 || idx >= state.draftPhotos.length) return;
+    const [picked] = state.draftPhotos.splice(idx, 1);
+    state.draftPhotos.unshift(picked);
+    renderDraftPhotoStrip(stripId);
+    toast('Cover photo updated');
+}
+
 function renderDraftPhotoStrip(stripId) {
     const strip = document.getElementById(stripId);
     if (!strip) return;
+    const kb = Math.round(estimatePhotosBytes(state.draftPhotos) / 1024);
     strip.innerHTML = state.draftPhotos.length
         ? state.draftPhotos.map((src, i) => `
-            <div class="photo-thumb-wrap">
-                <img src="${src}" alt="Preview ${i + 1}">
+            <div class="photo-thumb-wrap ${i === 0 ? 'is-cover' : ''}">
+                <img src="${src}" alt="Preview ${i + 1}" onerror="this.src='${DEFAULT_PHOTOS.Sedan[0]}'">
                 <button type="button" class="photo-del-btn" onclick="removeDraftPhoto(${i}, '${stripId}')" title="Remove">×</button>
+                <button type="button" class="photo-cover-btn ${i === 0 ? 'active' : ''}" onclick="setCoverPhoto(${i}, '${stripId}')">${i === 0 ? 'Cover' : 'Set Cover'}</button>
             </div>
-        `).join('')
+        `).join('') + `<span style="color:var(--muted); font-size:0.74rem; align-self:center;" class="mono">~${kb} KB</span>`
         : `<span style="color:var(--muted); font-size:0.78rem;">No custom photos added yet (default category photos will be used).</span>`;
+}
+
+function openConfirmModal(title, message, onConfirm) {
+    state.confirmCallback = onConfirm;
+    const overlay = document.getElementById('modalOverlay');
+    overlay.classList.remove('hidden');
+    overlay.innerHTML = `
+        <div class="modal-sheet" style="max-width:400px;">
+            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:6px;">${title}</h2>
+            <p style="color:var(--ink-2); font-size:0.88rem; margin-bottom:1.25rem;">${message}</p>
+            <div style="display:flex; gap:10px;">
+                <button type="button" class="btn btn-brand" style="background:var(--bad); color:#fff;" onclick="runConfirmedAction()">Confirm</button>
+                <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+            </div>
+        </div>
+    `;
+}
+
+async function runConfirmedAction() {
+    const fn = state.confirmCallback;
+    closeModal();
+    if (typeof fn === 'function') await fn();
 }
 
 // --- AUTH VIEW ---
@@ -417,6 +505,7 @@ async function submitLogin(e) {
             state.userTab = 'fleet';
             toast(`Signed in as ${state.user.name}`);
         }
+        saveSession();
         renderApp();
     } else if (res.locked) {
         state.lockoutQuestion = res.sec_q || 'What is your favorite city?';
@@ -467,6 +556,7 @@ async function submitReset(e) {
 function logout() {
     state.user = null;
     state.isAdmin = false;
+    saveSession();
     toast('Signed out');
     renderAuth();
 }
@@ -511,6 +601,11 @@ function renderApp() {
             </div>
         </header>
         <div class="content" id="workspaceRoot"></div>
+        <nav class="mobile-bottom-nav">
+            ${navItems.map(([key, label]) => `
+                <button type="button" class="${activeTab === key ? 'active' : ''}" onclick="switchSection('${key}')">${label}</button>
+            `).join('')}
+        </nav>
     `;
 
     if (state.isAdmin) loadAdminSection();
@@ -521,11 +616,17 @@ function switchSection(key) {
     if (key === 'add') state.draftPhotos = [];
     if (state.isAdmin) {
         state.adminTab = key;
+        saveSession();
         loadAdminSection();
     } else {
         state.userTab = key;
+        saveSession();
         loadUserSection();
     }
+}
+
+function renderSkeletonCards(count = 6) {
+    return `<div class="cards-grid">${Array.from({ length: count }).map(() => `<div class="skel-card skeleton"></div>`).join('')}</div>`;
 }
 
 async function fetchVehiclesList() {
@@ -537,11 +638,15 @@ async function fetchVehiclesList() {
 // --- USER WORKSPACE ---
 async function loadUserSection() {
     const root = document.getElementById('workspaceRoot');
-    state.vehicles = await fetchVehiclesList();
+    if (state.userTab === 'fleet') {
+        root.innerHTML = renderSkeletonCards(6);
+    }
 
+    state.vehicles = await fetchVehiclesList();
     const bRes = await fetch(`/api/rentals?email=${encodeURIComponent(state.user.email)}`);
     const bData = await bRes.json();
     state.userRentals = Array.isArray(bData) ? bData : (bData.rentals || []);
+
     const rentals = state.userRentals;
     const availCount = state.vehicles.filter(v => v.status === 'Available').length;
     const activeCount = rentals.filter(r => r.status === 'Active').length;
@@ -578,14 +683,14 @@ async function loadUserSection() {
                                     ${r.status === 'Active' ? `
                                         <button type="button" class="btn btn-soft-warn" onclick="openExtendModal('${r.rental_id}','${r.vehicle_id}','${r.end_date}')">${t('extend')}</button>
                                         <button type="button" class="btn btn-soft-ok" onclick="openReturnModal('${r.rental_id}','${r.vehicle_id}')">${t('returnBtn')}</button>
-                                        <button type="button" class="btn btn-soft-bad" onclick="cancelRental('${r.rental_id}','${r.vehicle_id}')">${t('cancelBtn')}</button>
+                                        <button type="button" class="btn btn-soft-bad" onclick="confirmCancelRental('${r.rental_id}','${r.vehicle_id}')">${t('cancelBtn')}</button>
                                     ` : ''}
                                     ${r.status === 'Returned' ? `
                                         <button type="button" class="btn btn-soft-warn" onclick="openReviewModal('${r.rental_id}','${r.vehicle_id}','${r.vehicle_name}')">${t('rateBtn')}</button>
                                     ` : ''}
                                 </td>
                             </tr>
-                        `).join('') : '<tr><td colspan="8" style="color:var(--muted);">No rentals yet.</td></tr>'}
+                        `).join('') : '<tr><td colspan="8" style="color:var(--muted);">No rentals yet. Explore the Fleet tab to book your first ride.</td></tr>'}
                     </tbody>
                 </table>
             </div>
@@ -651,6 +756,7 @@ async function openPhotoGallery(vehicleId) {
     if (!v) return;
     const photos = getVehiclePhotos(v);
     const activeIdx = Math.min(state.cardSlide[vehicleId] || 0, photos.length - 1);
+    const fb = fallbackPhotoFor(v.type);
     let reviews = [];
     try {
         const rRes = await fetch(`/api/reviews?vehicle_id=${encodeURIComponent(vehicleId)}`);
@@ -671,12 +777,12 @@ async function openPhotoGallery(vehicleId) {
                 <button type="button" class="btn btn-ghost" style="padding:6px 12px;" onclick="closeModal()">&#10005;</button>
             </div>
             <div style="border-radius:12px; overflow:hidden; background:var(--surface-alt); margin-bottom:12px; max-height:360px;">
-                <img id="galleryMainImg" src="${photos[activeIdx]}" alt="${v.name}" style="width:100%; height:340px; object-fit:cover; display:block;">
+                <img id="galleryMainImg" src="${photos[activeIdx]}" alt="${v.name}" onerror="this.src='${fb}'" style="width:100%; height:340px; object-fit:cover; display:block;">
             </div>
             <div class="photo-preview-strip" style="margin-bottom:14px;">
                 ${photos.map((src, i) => `
-                    <div class="photo-thumb-wrap" style="width:88px; height:64px; cursor:pointer; border-color:${i === activeIdx ? 'var(--brand)' : 'var(--line)'};" onclick="document.getElementById('galleryMainImg').src='${src}'">
-                        <img src="${src}" alt="Photo ${i + 1}">
+                    <div class="photo-thumb-wrap ${i === activeIdx ? 'is-cover' : ''}" style="width:88px; height:64px; cursor:pointer;" onclick="document.getElementById('galleryMainImg').src='${src}'">
+                        <img src="${src}" alt="Photo ${i + 1}" onerror="this.src='${fb}'">
                     </div>
                 `).join('')}
             </div>
@@ -717,6 +823,7 @@ function renderFleetCards() {
 
     grid.innerHTML = list.length ? list.map(v => {
         const photos = getVehiclePhotos(v);
+        const fb = fallbackPhotoFor(v.type);
         const idx = (state.cardSlide[v.id] || 0) % photos.length;
         const revCount = Number(v.review_count || 0);
         const avgR = Number(v.avg_rating || 0).toFixed(1);
@@ -731,7 +838,7 @@ function renderFleetCards() {
                         </div>
                     </div>
                     <div class="v-photo-stage" onclick="openPhotoGallery('${v.id}')" title="Click to view gallery & reviews">
-                        <img src="${photos[idx]}" alt="${v.name}" loading="lazy">
+                        <img src="${photos[idx]}" alt="${v.name}" loading="lazy" onerror="this.src='${fb}'">
                         <span class="v-photo-count mono">${idx + 1}/${photos.length}</span>
                         ${photos.length > 1 ? `
                             <button type="button" class="v-arrow prev" onclick="stepSlide('${v.id}', -1, ${photos.length}, event)">&lsaquo;</button>
@@ -758,6 +865,21 @@ function renderFleetCards() {
     }).join('') : `<div class="panel"><p style="color:var(--muted);">No matching available vehicles.</p></div>`;
 }
 
+function hasDateConflict(vehicleId, startStr, endStr) {
+    if (!startStr || !endStr) return null;
+    const s = new Date(startStr);
+    const e = new Date(endStr);
+    if (isNaN(s) || isNaN(e) || e < s) return null;
+
+    const conflicts = (state.allRentals.length ? state.allRentals : state.userRentals).filter(r =>
+        r.vehicle_id === vehicleId &&
+        r.status === 'Active' &&
+        r.start_date <= endStr &&
+        r.end_date >= startStr
+    );
+    return conflicts.length ? conflicts[0] : null;
+}
+
 function openCheckout(id, name, rate) {
     state.booking = {
         id, name, rate,
@@ -766,7 +888,8 @@ function openCheckout(id, name, rate) {
         pickupLoc: 'Ashulia',
         promoInput: '',
         appliedPromo: 'None',
-        method: 'bKash'
+        method: 'bKash',
+        conflict: null
     };
     const overlay = document.getElementById('modalOverlay');
     overlay.classList.remove('hidden');
@@ -778,6 +901,7 @@ function openCheckout(id, name, rate) {
                 <span class="v-code mono">${id}</span>
             </div>
             <p style="color:var(--muted); font-size:0.84rem; margin-bottom:1.15rem;">Rate: <strong class="mono">${Number(rate).toFixed(0)} BDT</strong> / day</p>
+            <div id="conflictBanner" class="conflict-banner hidden"></div>
             <form onsubmit="submitBooking(event)">
                 <div class="row-2">
                     <div class="field"><label>Start Date</label><input type="date" id="bStart" required onchange="syncBookingDatesAndCalc()"></div>
@@ -826,7 +950,7 @@ function openCheckout(id, name, rate) {
                     </div>
                 </div>
                 <div style="display:flex; gap:10px; margin-top:1.2rem;">
-                    <button type="submit" class="btn btn-brand">Pay & Book</button>
+                    <button type="submit" id="bookSubmitBtn" class="btn btn-brand">Pay & Book</button>
                     <button type="button" class="btn btn-ghost" onclick="closeModal()">Close</button>
                 </div>
             </form>
@@ -837,6 +961,7 @@ function openCheckout(id, name, rate) {
 function closeModal() {
     document.getElementById('modalOverlay').classList.add('hidden');
     state.booking = null;
+    state.confirmCallback = null;
 }
 
 function pickMethod(m, btn) {
@@ -889,10 +1014,27 @@ function applyPromoCode() {
 
 function recalcFare() {
     if (!state.booking) return;
-    const s = new Date(document.getElementById('bStart').value);
-    const e = new Date(document.getElementById('bEnd').value);
+    const startStr = document.getElementById('bStart').value;
+    const endStr = document.getElementById('bEnd').value;
+    const s = new Date(startStr);
+    const e = new Date(endStr);
     const driverMode = document.getElementById('bDriver').value;
     state.booking.driverMode = driverMode;
+
+    const conflict = hasDateConflict(state.booking.id, startStr, endStr);
+    state.booking.conflict = conflict;
+    const banner = document.getElementById('conflictBanner');
+    const submitBtn = document.getElementById('bookSubmitBtn');
+    if (banner && submitBtn) {
+        if (conflict) {
+            banner.classList.remove('hidden');
+            banner.textContent = `Date overlap detected: already booked ${conflict.start_date} to ${conflict.end_date}.`;
+            submitBtn.disabled = true;
+        } else {
+            banner.classList.add('hidden');
+            submitBtn.disabled = false;
+        }
+    }
 
     let days = 0, subtotal = 0, driverFee = 0, discount = 0, total = 0;
     if (!isNaN(s) && !isNaN(e) && e >= s) {
@@ -915,7 +1057,7 @@ function recalcFare() {
     state.booking.discount = discount;
     state.booking.total = total;
 
-    document.getElementById('fDays').textContent = `${days} ${days === 1 ? 'day' : 'days'}`;
+    document.getElementById('fDays').textContent = `${days} ${days === 1 ? 'day' : 'days'} (${Number(state.booking.rate).toLocaleString()}/d)`;
     document.getElementById('fSub').textContent = `${subtotal.toLocaleString()} BDT`;
     document.getElementById('fDriver').textContent = `${driverFee.toLocaleString()} BDT`;
     document.getElementById('fDisc').textContent = `-${discount.toLocaleString()} BDT`;
@@ -924,7 +1066,11 @@ function recalcFare() {
 
 async function submitBooking(e) {
     e.preventDefault();
-    if (!state.booking || state.booking.total <= 0) {
+    if (!state.booking || state.booking.conflict) {
+        toast('Selected dates overlap an active booking', 'error');
+        return;
+    }
+    if (state.booking.total <= 0) {
         toast('Choose valid start and end dates', 'error');
         return;
     }
@@ -954,6 +1100,9 @@ async function submitBooking(e) {
             vehicle_name: payload.vehicle_name,
             start_date: payload.start_date,
             end_date: payload.end_date,
+            subtotal: state.booking.subtotal,
+            driver_fee: state.booking.driverFee,
+            discount: state.booking.discount,
             total_cost: res.total_cost ?? payload.total_cost,
             payment_method: payload.payment_method,
             driver_mode: payload.driver_mode,
@@ -1127,6 +1276,14 @@ async function submitReturn(e, rentalId, vehicleId) {
     }
 }
 
+function confirmCancelRental(rental_id, vehicle_id) {
+    openConfirmModal(
+        'Cancel Rental',
+        `Cancel booking ${rental_id} and release vehicle ${vehicle_id}?`,
+        () => cancelRental(rental_id, vehicle_id)
+    );
+}
+
 async function cancelRental(rental_id, vehicle_id) {
     const res = await postForm('/api/rentals/cancel', { rental_id, vehicle_id });
     toast(res.message || (isOk(res) ? 'Rental cancelled' : 'Cancel failed'), isOk(res) ? 'ok' : 'error');
@@ -1145,6 +1302,7 @@ async function submitProfile(e) {
     if (isOk(res)) {
         state.user.name = document.getElementById('pName').value.trim();
         state.user.phone = document.getElementById('pPhone').value.trim();
+        saveSession();
         renderApp();
     }
 }
@@ -1189,13 +1347,14 @@ async function loadAdminSection() {
                 <table>
                     <thead><tr><th>ID</th><th>Photo</th><th>Vehicle</th><th>Specs</th><th>Rate/Day</th><th>Status</th><th>Quick Action</th></tr></thead>
                     <tbody>
-                        ${state.vehicles.map(v => {
+                        ${state.vehicles.length ? state.vehicles.map(v => {
                             const photos = getVehiclePhotos(v);
+                            const fb = fallbackPhotoFor(v.type);
                             return `
                                 <tr>
                                     <td class="mono"><strong>${v.id}</strong></td>
                                     <td>
-                                        <img src="${photos[0]}" alt="${v.name}" style="width:54px; height:38px; object-fit:cover; border-radius:6px; cursor:pointer;" onclick="openPhotoGallery('${v.id}')">
+                                        <img src="${photos[0]}" alt="${v.name}" onerror="this.src='${fb}'" style="width:54px; height:38px; object-fit:cover; border-radius:6px; cursor:pointer;" onclick="openPhotoGallery('${v.id}')">
                                         <span class="mono" style="font-size:0.72rem; color:var(--muted);">(${photos.length})</span>
                                     </td>
                                     <td>${v.name} <span style="color:var(--muted);">&bull; ${v.type}</span></td>
@@ -1209,11 +1368,11 @@ async function loadAdminSection() {
                                             <option value="Under Maintenance" ${v.status === 'Under Maintenance' ? 'selected' : ''}>Under Maintenance</option>
                                         </select>
                                         <button type="button" class="btn btn-ghost" style="padding:6px 10px; font-size:0.78rem;" onclick="openEditVehicleModal('${v.id}')">${t('editBtn')}</button>
-                                        <button type="button" class="btn btn-soft-bad" onclick="removeVehicle('${v.id}')">${t('deleteBtn')}</button>
+                                        <button type="button" class="btn btn-soft-bad" onclick="confirmRemoveVehicle('${v.id}','${v.name}')">${t('deleteBtn')}</button>
                                     </td>
                                 </tr>
                             `;
-                        }).join('')}
+                        }).join('') : '<tr><td colspan="7" style="color:var(--muted);">No vehicles in fleet yet.</td></tr>'}
                     </tbody>
                 </table>
             </div>
@@ -1222,13 +1381,32 @@ async function loadAdminSection() {
         const rRes = await fetch('/api/rentals');
         const rData = await rRes.json();
         state.allRentals = Array.isArray(rData) ? rData : (rData.rentals || []);
+
+        const filtered = state.allRentals.filter(r => {
+            const matchesStatus = state.adminBookingStatus === 'All' || r.status === state.adminBookingStatus;
+            const q = state.adminBookingQuery.toLowerCase();
+            const matchesQuery = !q ||
+                String(r.rental_id || '').toLowerCase().includes(q) ||
+                String(r.user_email || '').toLowerCase().includes(q) ||
+                String(r.vehicle_name || '').toLowerCase().includes(q);
+            return matchesStatus && matchesQuery;
+        });
+
         root.innerHTML = kpiHtml + `
             <div class="panel">
-                <div class="panel-head"><h2>${t('allBookings')}</h2></div>
+                <div class="panel-head">
+                    <h2>${t('allBookings')}</h2>
+                    <div class="filter-inline">
+                        <input type="search" placeholder="Search ID, email, vehicle..." value="${state.adminBookingQuery}" oninput="state.adminBookingQuery = this.value; loadAdminSection();">
+                        <select onchange="state.adminBookingStatus = this.value; loadAdminSection();">
+                            ${['All', 'Active', 'Returned', 'Cancelled'].map(st => `<option value="${st}" ${state.adminBookingStatus === st ? 'selected' : ''}>${st}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
                 <table>
                     <thead><tr><th>ID</th><th>Customer</th><th>Vehicle</th><th>Pickup & Mode</th><th>Period</th><th>Total</th><th>Gateway</th><th>Status</th><th>Action</th></tr></thead>
                     <tbody>
-                        ${state.allRentals.length ? state.allRentals.map(r => `
+                        ${filtered.length ? filtered.map(r => `
                             <tr>
                                 <td class="mono"><strong>${r.rental_id}</strong></td>
                                 <td>${r.user_email}</td>
@@ -1246,7 +1424,7 @@ async function loadAdminSection() {
                                     ` : ''}
                                 </td>
                             </tr>
-                        `).join('') : '<tr><td colspan="9" style="color:var(--muted);">No bookings recorded.</td></tr>'}
+                        `).join('') : '<tr><td colspan="9" style="color:var(--muted);">No matching bookings found.</td></tr>'}
                     </tbody>
                 </table>
             </div>
@@ -1328,11 +1506,21 @@ async function loadAdminSection() {
         const lRes = await fetch('/api/logs');
         const lData = await lRes.json();
         const logs = Array.isArray(lData) ? lData : (lData.logs || []);
+        const q = state.adminLogQuery.toLowerCase();
+        const filteredLogs = logs.filter(item => {
+            const text = typeof item === 'string' ? item : `[${item.timestamp}] ${item.action}: ${item.details}`;
+            return !q || text.toLowerCase().includes(q);
+        });
         root.innerHTML = kpiHtml + `
             <div class="panel">
-                <div class="panel-head"><h2>${t('auditLog')}</h2></div>
+                <div class="panel-head">
+                    <h2>${t('auditLog')}</h2>
+                    <div class="filter-inline">
+                        <input type="search" placeholder="Filter logs..." value="${state.adminLogQuery}" oninput="state.adminLogQuery = this.value; loadAdminSection();">
+                    </div>
+                </div>
                 <div class="log-box mono">
-                    ${logs.length ? logs.map(item => `<div>${typeof item === 'string' ? item : `[${item.timestamp}] ${item.action}: ${item.details}`}</div>`).join('') : '<div>No log entries yet.</div>'}
+                    ${filteredLogs.length ? filteredLogs.map(item => `<div>${typeof item === 'string' ? item : `[${item.timestamp}] ${item.action}: ${item.details}`}</div>`).join('') : '<div>No matching log entries.</div>'}
                 </div>
             </div>
         `;
@@ -1436,6 +1624,14 @@ async function quickStatus(id, status) {
     if (isOk(res)) loadAdminSection();
 }
 
+function confirmRemoveVehicle(id, name) {
+    openConfirmModal(
+        'Delete Vehicle',
+        `Remove ${name} (${id}) from the fleet permanently?`,
+        () => removeVehicle(id)
+    );
+}
+
 async function removeVehicle(id) {
     const res = await postForm('/api/vehicles/delete', { id });
     toast(res.message || (isOk(res) ? 'Vehicle deleted' : 'Delete failed'), isOk(res) ? 'ok' : 'error');
@@ -1459,8 +1655,10 @@ async function submitAddVehicle(e) {
     if (isOk(res)) {
         state.draftPhotos = [];
         state.adminTab = 'vehicles';
+        saveSession();
         loadAdminSection();
     }
 }
 
-renderAuth();
+if (restoreSession()) renderApp();
+else renderAuth();
