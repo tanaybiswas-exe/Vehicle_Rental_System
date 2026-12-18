@@ -3,7 +3,7 @@ const I18N = {
         signIn: 'Sign In',
         register: 'Register',
         welcomeBack: 'Welcome back',
-        signInSub: 'Sign in to book rides or open AdminOS.',
+        signInSub: 'Sign in to book rides or open the operations dashboard.',
         email: 'Email',
         password: 'Password',
         continueBtn: 'Continue',
@@ -42,7 +42,7 @@ const I18N = {
         signIn: 'লগইন',
         register: 'রেজিস্টার',
         welcomeBack: 'স্বাগতম',
-        signInSub: 'রাইড বুক করতে বা AdminOS খুলতে লগইন করুন।',
+        signInSub: 'রাইড বুক করতে বা অ্যাডমিন প্যানেল খুলতে লগইন করুন।',
         email: 'ইমেইল',
         password: 'পাসওয়ার্ড',
         continueBtn: 'এগিয়ে যান',
@@ -311,18 +311,18 @@ function renderAuth() {
 
     authEl.innerHTML = `
         <section class="auth-editorial">
-            <div class="brand-mark">ChakaGo <span class="brand-badge">C-ENGINE</span></div>
+            <div class="brand-mark">ChakaGo <span class="brand-badge">FLEET</span></div>
             <div>
-                <h1>Reserve vehicles with zero bloat.</h1>
-                <p>Native C Winsock server paired with MySQL persistence, multi-photo galleries, driver & promo pricing, ratings, receipts, and live audit logs.</p>
+                <h1>Reserve vehicles with zero friction.</h1>
+                <p>Browse verified sedans, SUVs, and bikes with multi-photo views, self-drive or chauffeur booking, promo codes, instant receipts, and live fleet management.</p>
                 <div class="spec-list">
                     <span class="spec-item">Multi-Photo Fleet</span>
                     <span class="spec-item">Self-Drive & With Driver</span>
                     <span class="spec-item">Promo Codes & Ratings</span>
-                    <span class="spec-item">Audit Log & CSV</span>
+                    <span class="spec-item">Instant Receipts & CSV</span>
                 </div>
             </div>
-            <div class="mono" style="font-size:0.78rem; color:var(--muted);">localhost:8080 • MySQL Active</div>
+            <div class="mono" style="font-size:0.78rem; color:var(--muted);">ChakaGo Mobility &bull; Ready to Ride</div>
         </section>
         <section class="auth-form-col">
             <div class="auth-box">
@@ -410,7 +410,7 @@ async function submitLogin(e) {
             state.isAdmin = true;
             state.user = null;
             state.adminTab = 'analytics';
-            toast('Admin console unlocked');
+            toast('Admin dashboard unlocked');
         } else {
             state.user = res.user;
             state.isAdmin = false;
@@ -497,7 +497,7 @@ function renderApp() {
     appEl.innerHTML = `
         <header class="topbar">
             <div style="display:flex; align-items:center; gap:20px; flex-wrap:wrap;">
-                <div class="brand-mark">${state.isAdmin ? 'AdminOS' : 'ChakaGo'} <span class="brand-badge">${state.isAdmin ? 'ROOT' : 'FLEET'}</span></div>
+                <div class="brand-mark">ChakaGo <span class="brand-badge">${state.isAdmin ? 'ADMIN' : 'FLEET'}</span></div>
                 <nav class="subnav">
                     ${navItems.map(([key, label]) => `
                         <button type="button" class="subnav-btn ${activeTab === key ? 'active' : ''}" onclick="switchSection('${key}')">${label}</button>
@@ -568,8 +568,8 @@ async function loadUserSection() {
                             <tr>
                                 <td class="mono"><strong>${r.rental_id}</strong></td>
                                 <td>${r.vehicle_name} <span class="mono" style="color:var(--muted);">(${r.vehicle_id})</span></td>
-                                <td>${r.pickup_loc || 'Ashulia'} <span style="color:var(--muted);">• ${r.driver_mode || 'Self-Drive'}</span></td>
-                                <td class="mono">${r.start_date} → ${r.end_date}</td>
+                                <td>${r.pickup_loc || 'Ashulia'} <span style="color:var(--muted);">&bull; ${r.driver_mode || 'Self-Drive'}</span></td>
+                                <td class="mono">${r.start_date} &rarr; ${r.end_date}</td>
                                 <td class="mono"><strong>${Number(r.total_cost).toFixed(0)} BDT</strong></td>
                                 <td>${r.payment_method}</td>
                                 <td>${statusTag(r.status)}</td>
@@ -621,8 +621,8 @@ function renderFleetControls() {
                 <input type="search" placeholder="Search model or ID..." value="${state.search}" oninput="setSearch(this.value)">
                 <select onchange="setSort(this.value)">
                     <option value="default" ${state.sort === 'default' ? 'selected' : ''}>Sort: Default</option>
-                    <option value="asc" ${state.sort === 'asc' ? 'selected' : ''}>Rate: Low → High</option>
-                    <option value="desc" ${state.sort === 'desc' ? 'selected' : ''}>Rate: High → Low</option>
+                    <option value="asc" ${state.sort === 'asc' ? 'selected' : ''}>Rate: Low &rarr; High</option>
+                    <option value="desc" ${state.sort === 'desc' ? 'selected' : ''}>Rate: High &rarr; Low</option>
                 </select>
             </div>
         </div>
@@ -666,9 +666,9 @@ async function openPhotoGallery(vehicleId) {
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                 <div>
                     <h2 style="font-size:1.2rem; font-weight:800;">${v.name}</h2>
-                    <span class="mono" style="font-size:0.78rem; color:var(--muted);">${v.id} • ${v.type} • ${v.seats || '4 Seats'} • ${v.transmission || 'Auto'} • ${v.fuel || 'Octane'}</span>
+                    <span class="mono" style="font-size:0.78rem; color:var(--muted);">${v.id} &bull; ${v.type} &bull; ${v.seats || '4 Seats'} &bull; ${v.transmission || 'Auto'} &bull; ${v.fuel || 'Octane'}</span>
                 </div>
-                <button type="button" class="btn btn-ghost" style="padding:6px 12px;" onclick="closeModal()">✕</button>
+                <button type="button" class="btn btn-ghost" style="padding:6px 12px;" onclick="closeModal()">&#10005;</button>
             </div>
             <div style="border-radius:12px; overflow:hidden; background:var(--surface-alt); margin-bottom:12px; max-height:360px;">
                 <img id="galleryMainImg" src="${photos[activeIdx]}" alt="${v.name}" style="width:100%; height:340px; object-fit:cover; display:block;">
@@ -686,7 +686,7 @@ async function openPhotoGallery(vehicleId) {
                     <div class="review-item">
                         <div class="review-head">
                             <strong>${rv.user_email}</strong>
-                            <span class="review-stars">${'★'.repeat(rv.rating)}${'☆'.repeat(5 - rv.rating)} (${rv.rating}/5)</span>
+                            <span class="review-stars">${'&#9733;'.repeat(rv.rating)}${'&#9734;'.repeat(5 - rv.rating)} (${rv.rating}/5)</span>
                         </div>
                         <div style="color:var(--ink-2);">${rv.comment || 'Smooth trip.'}</div>
                     </div>
@@ -726,7 +726,7 @@ function renderFleetCards() {
                     <div class="v-head">
                         <span class="v-code mono">${v.id}</span>
                         <div style="display:flex; align-items:center; gap:6px;">
-                            ${revCount > 0 ? `<span class="v-rating-pill mono">★ ${avgR} (${revCount})</span>` : ''}
+                            ${revCount > 0 ? `<span class="v-rating-pill mono">&#9733; ${avgR} (${revCount})</span>` : ''}
                             ${statusTag(v.status)}
                         </div>
                     </div>
@@ -734,15 +734,15 @@ function renderFleetCards() {
                         <img src="${photos[idx]}" alt="${v.name}" loading="lazy">
                         <span class="v-photo-count mono">${idx + 1}/${photos.length}</span>
                         ${photos.length > 1 ? `
-                            <button type="button" class="v-arrow prev" onclick="stepSlide('${v.id}', -1, ${photos.length}, event)">‹</button>
-                            <button type="button" class="v-arrow next" onclick="stepSlide('${v.id}', 1, ${photos.length}, event)">›</button>
+                            <button type="button" class="v-arrow prev" onclick="stepSlide('${v.id}', -1, ${photos.length}, event)">&lsaquo;</button>
+                            <button type="button" class="v-arrow next" onclick="stepSlide('${v.id}', 1, ${photos.length}, event)">&rsaquo;</button>
                             <div class="v-dots">
                                 ${photos.map((_, d) => `<button type="button" class="v-dot ${d === idx ? 'active' : ''}" onclick="goSlide('${v.id}', ${d}, event)"></button>`).join('')}
                             </div>
                         ` : ''}
                     </div>
                     <div class="v-name">${v.name}</div>
-                    <div class="v-meta">${v.type} • Instant Pickup</div>
+                    <div class="v-meta">${v.type} &bull; Instant Pickup</div>
                     <div class="v-specs">
                         <span class="spec-chip">${v.seats || '4 Seats'}</span>
                         <span class="spec-chip">${v.transmission || 'Auto'}</span>
@@ -982,9 +982,9 @@ function openReceiptModal(r) {
                 <div class="fare-row"><span>Rental ID</span><span class="mono"><strong>${r.rental_id}</strong></span></div>
                 <div class="fare-row"><span>Customer</span><span>${r.user_email || (state.user ? state.user.email : '')}</span></div>
                 <div class="fare-row"><span>Vehicle</span><span>${r.vehicle_name} (${r.vehicle_id})</span></div>
-                <div class="fare-row"><span>Pickup & Mode</span><span>${r.pickup_loc || 'Ashulia'} • ${r.driver_mode || 'Self-Drive'}</span></div>
+                <div class="fare-row"><span>Pickup & Mode</span><span>${r.pickup_loc || 'Ashulia'} &bull; ${r.driver_mode || 'Self-Drive'}</span></div>
                 <div class="fare-row"><span>Promo Code</span><span class="mono">${r.promo_code && r.promo_code !== 'None' ? r.promo_code : 'None'}</span></div>
-                <div class="fare-row"><span>Dates</span><span class="mono">${r.start_date} → ${r.end_date}</span></div>
+                <div class="fare-row"><span>Dates</span><span class="mono">${r.start_date} &rarr; ${r.end_date}</span></div>
                 <div class="fare-row"><span>Gateway</span><span>${r.payment_method}</span></div>
                 <div class="fare-total"><span>Total Paid</span><span class="mono">${Number(r.total_cost).toLocaleString()} BDT</span></div>
             </div>
@@ -1001,17 +1001,17 @@ function openReviewModal(rentalId, vehicleId, vehicleName) {
     overlay.classList.remove('hidden');
     overlay.innerHTML = `
         <div class="modal-sheet">
-            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:6px;">Rate Your Trip — ${vehicleName}</h2>
+            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:6px;">Rate Your Trip &mdash; ${vehicleName}</h2>
             <p style="color:var(--muted); font-size:0.84rem; margin-bottom:1rem;">Booking ID: <span class="mono">${rentalId}</span></p>
             <form onsubmit="submitReview(event, '${rentalId}', '${vehicleId}')">
                 <div class="field">
                     <label>Rating (1 to 5 Stars)</label>
                     <select id="revRating" required>
-                        <option value="5">★★★★★ — 5 / 5 (Excellent)</option>
-                        <option value="4">★★★★☆ — 4 / 5 (Very Good)</option>
-                        <option value="3">★★★☆☆ — 3 / 5 (Good)</option>
-                        <option value="2">★★☆☆☆ — 2 / 5 (Fair)</option>
-                        <option value="1">★☆☆☆☆ — 1 / 5 (Poor)</option>
+                        <option value="5">&#9733;&#9733;&#9733;&#9733;&#9733; &mdash; 5 / 5 (Excellent)</option>
+                        <option value="4">&#9733;&#9733;&#9733;&#9733;&#9734; &mdash; 4 / 5 (Very Good)</option>
+                        <option value="3">&#9733;&#9733;&#9733;&#9734;&#9734; &mdash; 3 / 5 (Good)</option>
+                        <option value="2">&#9733;&#9733;&#9734;&#9734;&#9734; &mdash; 2 / 5 (Fair)</option>
+                        <option value="1">&#9733;&#9734;&#9734;&#9734;&#9734; &mdash; 1 / 5 (Poor)</option>
                     </select>
                 </div>
                 <div class="field">
@@ -1050,8 +1050,8 @@ function openExtendModal(rentalId, vehicleId, currentEnd) {
     overlay.classList.remove('hidden');
     overlay.innerHTML = `
         <div class="modal-sheet">
-            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:6px;">Extend Trip — ${rentalId}</h2>
-            <p style="color:var(--muted); font-size:0.84rem; margin-bottom:1rem;">Current End Date: <span class="mono">${currentEnd}</span> • Rate: <span class="mono">${rate} BDT/day</span></p>
+            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:6px;">Extend Trip &mdash; ${rentalId}</h2>
+            <p style="color:var(--muted); font-size:0.84rem; margin-bottom:1rem;">Current End Date: <span class="mono">${currentEnd}</span> &bull; Rate: <span class="mono">${rate} BDT/day</span></p>
             <form onsubmit="submitExtend(event, '${rentalId}', '${currentEnd}', ${rate})">
                 <div class="field"><label>New End Date</label><input type="date" id="extEnd" min="${currentEnd}" required onchange="calcExtra('${currentEnd}', ${rate})"></div>
                 <div class="fare-slip">
@@ -1103,7 +1103,7 @@ function openReturnModal(rentalId, vehicleId) {
     overlay.classList.remove('hidden');
     overlay.innerHTML = `
         <div class="modal-sheet">
-            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:6px;">Return Vehicle — ${rentalId}</h2>
+            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:6px;">Return Vehicle &mdash; ${rentalId}</h2>
             <p style="color:var(--muted); font-size:0.84rem; margin-bottom:1rem;">Add an optional condition or fuel note before returning.</p>
             <form onsubmit="submitReturn(event, '${rentalId}', '${vehicleId}')">
                 <div class="field"><label>Return / Fuel Note (optional)</label><input type="text" id="retNote" placeholder="Full tank, clean interior"></div>
@@ -1198,7 +1198,7 @@ async function loadAdminSection() {
                                         <img src="${photos[0]}" alt="${v.name}" style="width:54px; height:38px; object-fit:cover; border-radius:6px; cursor:pointer;" onclick="openPhotoGallery('${v.id}')">
                                         <span class="mono" style="font-size:0.72rem; color:var(--muted);">(${photos.length})</span>
                                     </td>
-                                    <td>${v.name} <span style="color:var(--muted);">• ${v.type}</span></td>
+                                    <td>${v.name} <span style="color:var(--muted);">&bull; ${v.type}</span></td>
                                     <td><span class="spec-chip">${v.seats || '4 Seats'}</span> <span class="spec-chip">${v.transmission || 'Auto'}</span> <span class="spec-chip">${v.fuel || 'Octane'}</span></td>
                                     <td class="mono">${Number(v.price).toFixed(0)} BDT</td>
                                     <td>${statusTag(v.status)}</td>
@@ -1233,8 +1233,8 @@ async function loadAdminSection() {
                                 <td class="mono"><strong>${r.rental_id}</strong></td>
                                 <td>${r.user_email}</td>
                                 <td>${r.vehicle_name} <span class="mono" style="color:var(--muted);">(${r.vehicle_id})</span></td>
-                                <td>${r.pickup_loc || 'Ashulia'} <span style="color:var(--muted);">• ${r.driver_mode || 'Self-Drive'}</span></td>
-                                <td class="mono">${r.start_date} → ${r.end_date}</td>
+                                <td>${r.pickup_loc || 'Ashulia'} <span style="color:var(--muted);">&bull; ${r.driver_mode || 'Self-Drive'}</span></td>
+                                <td class="mono">${r.start_date} &rarr; ${r.end_date}</td>
                                 <td class="mono"><strong>${Number(r.total_cost).toFixed(0)} BDT</strong></td>
                                 <td>${r.payment_method}</td>
                                 <td>${statusTag(r.status)}</td>
@@ -1348,7 +1348,7 @@ function openEditVehicleModal(id) {
     overlay.classList.remove('hidden');
     overlay.innerHTML = `
         <div class="modal-sheet">
-            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:1rem;">Edit Vehicle — ${v.id}</h2>
+            <h2 style="font-size:1.15rem; font-weight:800; margin-bottom:1rem;">Edit Vehicle &mdash; ${v.id}</h2>
             <form onsubmit="submitEditVehicle(event, '${v.id}')">
                 <div class="field"><label>Model Name</label><input type="text" id="eName" value="${v.name}" required></div>
                 <div class="row-2">
